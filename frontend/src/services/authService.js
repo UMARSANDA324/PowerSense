@@ -1,3 +1,4 @@
+import { queryClient } from "../queryClient";
 import api from "./api";
 
 /**
@@ -27,6 +28,7 @@ export const logout = () => {
   localStorage.removeItem("user");
   localStorage.removeItem("token");
   sessionStorage.clear();
+  queryClient.clear();
   window.dispatchEvent(new Event("tenant-logout"));
 };
 
@@ -88,4 +90,9 @@ export const getMyReferralInfo = async () => {
 export const resolveReferralCode = async (code) => {
   const response = await api.get(`referral/resolve/${encodeURIComponent(code)}`);
   return response.data;
+};
+
+export const getMyProvider = async () => {
+  const response = await api.get("companies/my-provider");
+  return response.data?.data || null;
 };

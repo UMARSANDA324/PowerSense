@@ -1,129 +1,160 @@
-import { useState, useEffect } from "react";
-import { Search, MapPin, Power, AlertCircle, CheckCircle, Clock, ChevronRight } from "lucide-react";
+import { useState, useMemo, useDeferredValue } from "react";
+import { Search, MapPin, Power, AlertCircle, CheckCircle, Clock, ChevronRight, Activity, Zap, RefreshCw } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
 import locationService from "../services/locationService.js";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Link } from "react-router-dom";
 import socket from "../services/socket";
 import api from "../services/api";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+
+const ELEVATED_ROLES = new Set(["super-admin", "company-super-admin", "regional-admin", "platform-owner"]);
+
+const FeederCardSkeleton = () => (
+    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 animate-pulse">
+        {[1, 2, 3, 4, 5, 6].map((i) => (
+            <div key={i} className="bg-white rounded-2xl border border-gray-100 overflow-hidden h-[340px] flex flex-col justify-between p-6">
+                <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                        <div className="h-6 w-24 bg-gray-200 rounded-full" />
+                        <div className="h-5 w-16 bg-gray-100 rounded-full" />
+                    </div>
+                    <div className="h-7 w-3/4 bg-gray-200 rounded-xl" />
+                    <div className="space-y-2 pt-2">
+                        <div className="h-3 w-20 bg-gray-100 rounded" />
+                        <div className="h-4 w-32 bg-gray-200 rounded" />
+                    </div>
+                    <div className="space-y-2 pt-1">
+                        <div className="h-3 w-24 bg-gray-100 rounded" />
+                        <div className="h-4 w-40 bg-gray-100 rounded" />
+                    </div>
+                </div>
+                <div className="h-10 bg-gray-100 rounded-xl w-full" />
+            </div>
+        ))}
+    </div>
+);
 
 const AllStatus = () => {
     const { user } = useAuth();
     const navigate = useNavigate();
-    const [feeders, setFeeders] = useState([]);
-    const [filteredFeeders, setFilteredFeeders] = useState([]);
+    const queryClient = useQueryClient();
     const [searchTerm, setSearchTerm] = useState("");
-    const [loading, setLoading] = useState(true);
+    const deferredSearchTerm = useDeferredValue(searchTerm);
     const [selectedFeederId, setSelectedFeederId] = useState(null);
     const [showReportWarning, setShowReportWarning] = useState(false);
 
-    // Fetch all feeders and power status on mount
-    useEffect(() => {
-        const fetchData = async () => {
-            try {
-                if (!user) {
-                    setLoading(false);
-                    return; // Unauthenticated users cannot view statuses
-                }
+    // TanStack Query for Feeders (Tenant-Scoped, Cached, Revalidated in Background)
+    const {
+        data: rawFeeders = [],
+        isLoading: isFeedersLoading,
+        isFetching: isFeedersFetching,
+        refetch: refetchFeeders
+    } = useQuery({
+        queryKey: ["feeders", user?._id, user?.companyId, user?.role],
+        queryFn: async () => {
+            return await locationService.getFeeders();
+        },
+        staleTime: 60 * 1000,
+        gcTime: 5 * 60 * 1000,
+        enabled: !!user
+    });
 
-                setLoading(true);
+    // TanStack Query for All Power Statuses
+    const {
+        data: rawStatuses = [],
+        isLoading: isStatusesLoading,
+        isFetching: isStatusesFetching,
+        refetch: refetchStatuses
+    } = useQuery({
+        queryKey: ["allPowerStatus", user?._id, user?.companyId, user?.role],
+        queryFn: async () => {
+            const res = await api.get("/power/all-status");
+            return res.data || [];
+        },
+        staleTime: 15 * 1000,
+        gcTime: 5 * 60 * 1000,
+        enabled: !!user
+    });
 
-                // Fetch all feeders and statuses in parallel
-                const [feedersData, statusesData] = await Promise.all([
-                    locationService.getFeeders(),
-                    api.get("/power/all-status")
-                ]);
+    const loading = isFeedersLoading || isStatusesLoading;
 
-                const statuses = statusesData.data;
-                const allowedFeederIds = statuses.map(s => s.feeder?._id || s.feeder).filter(Boolean);
+    // Compute enriched and authorized feeders
+    const enrichedFeeders = useMemo(() => {
+        if (!user || !Array.isArray(rawFeeders)) return [];
 
-                // Only show feeders that were returned from the authorized /power/all-status endpoint
-                // or super-admins can see all feeders regardless of status existing.
-                let allowedFeeders = feedersData;
-                if (user.role !== 'super-admin') {
-                    // We also ensure we only display feeders for which the user is authorized
-                    // Because we fetch statuses after enforcing authorization in the backend,
-                    // we can safely rely on frontend role-filtering as long as we also check backend output
-                    if (user.role === 'admin') {
-                        allowedFeeders = feedersData.filter(f => (user.assignedFeeders || []).includes(f._id));
-                    } else if (user.role === 'user' && user.state) {
-                        allowedFeeders = feedersData.filter(f => f.wards?.some(w => w.lga?.state?.name === user.state));
-                    } else {
-                        allowedFeeders = [];
-                    }
-                }
-
-                const enrichedFeeders = allowedFeeders.map((feeder) => {
-                    const feederStatus = statuses.find(s => s.feeder?._id === feeder._id || s.feeder === feeder._id);
-                    let status = "Off";
-                    if (feederStatus) {
-                        status = feederStatus.status ? feederStatus.status.charAt(0).toUpperCase() + feederStatus.status.slice(1) : (feederStatus.isActive ? "On" : "Off");
-                    } else {
-                        status = "On"; // Default if no status record exists
-                    }
-
-                    return {
-                        ...feeder,
-                        status: status,
-                        lastUpdated: feederStatus ? new Date(feederStatus.lastUpdated).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit'
-                        }) : "Just Now"
-                    };
-                });
-
-                setFeeders(enrichedFeeders);
-                setFilteredFeeders(enrichedFeeders);
-                setLoading(false);
-            } catch (error) {
-                console.error("Error fetching feeders:", error);
-                setLoading(false);
-            }
-        };
-
-        fetchData();
-
-        // Listen for real-time status updates
-        const handleStatusUpdate = (update) => {
-            setFeeders(prevFeeders =>
-                prevFeeders.map(feeder => {
-                    if (feeder._id === update.feederId) {
-                        const status = update.status ? update.status.charAt(0).toUpperCase() + update.status.slice(1) : (update.isActive ? "On" : "Off");
-                        return {
-                            ...feeder,
-                            status: status,
-                            lastUpdated: "Just Now"
-                        };
-                    }
-                    return feeder;
-                })
-            );
-        };
-
-        socket.on("powerStatusUpdated", handleStatusUpdate);
-
-        return () => {
-            socket.off("powerStatusUpdated", handleStatusUpdate);
-        };
-    }, []);
-
-    // Handle search/filter
-    useEffect(() => {
-        const cleanSearch = searchTerm.trim().replace(/\s+/g, " ").toLowerCase();
-        if (!cleanSearch) {
-            setFilteredFeeders(feeders);
-        } else {
-            const filtered = feeders.filter((feeder) => {
-                const wardNames = feeder.wards?.map(w => (w.name || "").trim().replace(/\s+/g, " ").toLowerCase()) || [];
-                const feederName = (feeder.name || "").trim().replace(/\s+/g, " ").toLowerCase();
-
-                return (
-                    feederName.includes(cleanSearch) ||
-                    wardNames.some(name => name.includes(cleanSearch))
+        let allowedFeeders = rawFeeders;
+        
+        // Multi-tenant permission & role filtering:
+        // Platform owners and Company Super Admins see all feeders belonging to their tenant
+        if (!ELEVATED_ROLES.has(user.role)) {
+            if (user.role === "admin") {
+                const assignedIdSet = new Set(
+                    (user.assignedFeeders || []).map((f) =>
+                        f?._id ? f._id.toString() : f?.toString()
+                    )
                 );
-            });
-            setFilteredFeeders(filtered);
+                allowedFeeders = rawFeeders.filter((f) => assignedIdSet.has(f._id?.toString()));
+            } else if (user.role === "user") {
+                const userFeederName = (user.feeder || "").trim().toLowerCase();
+                const userState = (user.state || "").trim().toLowerCase();
+
+                allowedFeeders = rawFeeders.filter((f) => {
+                    if (userFeederName && f.name?.trim().toLowerCase() === userFeederName) return true;
+                    if (userState && f.wards?.some((w) => w.lga?.state?.name?.toLowerCase().includes(userState))) return true;
+                    // If no explicit state, fallback to user's company tenant feeders returned by backend
+                    return true;
+                });
+            }
         }
-    }, [searchTerm, feeders]);
+
+        const statuses = Array.isArray(rawStatuses) ? rawStatuses : [];
+
+        return allowedFeeders.map((feeder) => {
+            const feederStatus = statuses.find(
+                (s) => s.feeder?._id === feeder._id || s.feeder === feeder._id
+            );
+            let status = "Off";
+            if (feederStatus) {
+                status = feederStatus.status
+                    ? feederStatus.status.charAt(0).toUpperCase() + feederStatus.status.slice(1)
+                    : (feederStatus.isActive ? "On" : "Off");
+            } else {
+                status = "On"; // Default if no status record exists
+            }
+
+            return {
+                ...feeder,
+                status,
+                lastUpdated: feederStatus?.lastUpdated
+                    ? new Date(feederStatus.lastUpdated).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit"
+                    })
+                    : "Live"
+            };
+        });
+    }, [user, rawFeeders, rawStatuses]);
+
+    // Fast, responsive filtering using deferred value (INP < 50ms)
+    const filteredFeeders = useMemo(() => {
+        const cleanSearch = deferredSearchTerm.trim().replace(/\s+/g, " ").toLowerCase();
+        if (!cleanSearch) return enrichedFeeders;
+
+        return enrichedFeeders.filter((feeder) => {
+            const wardNames = feeder.wards?.map((w) => (w.name || "").toLowerCase()) || [];
+            const feederName = (feeder.name || "").toLowerCase();
+
+            return (
+                feederName.includes(cleanSearch) ||
+                wardNames.some((name) => name.includes(cleanSearch))
+            );
+        });
+    }, [deferredSearchTerm, enrichedFeeders]);
+
+    // Handle manual refresh
+    const handleRefresh = async () => {
+        await Promise.allSettled([refetchFeeders(), refetchStatuses()]);
+    };
 
     // Get status icon and colors
     const getStatusIcon = (status) => {
@@ -180,8 +211,9 @@ const AllStatus = () => {
     };
 
     // Calculate system status summary
-    const activeFeedersCount = feeders.filter(f => f.status === "On").length;
-    const isSystemMostlyOn = activeFeedersCount > feeders.length / 2;
+    const activeFeedersCount = useMemo(() => {
+        return enrichedFeeders.filter(f => f.status === "On").length;
+    }, [enrichedFeeders]);
     const systemStatusInfo = getStatusIcon(activeFeedersCount > 0 ? "On" : "Off");
 
     return (
@@ -189,11 +221,33 @@ const AllStatus = () => {
             {/* Page Header */}
             <div className="bg-white border-b border-gray-100">
                 <div className="max-w-7xl mx-auto p-6 pt-12">
-                    <div>
-                        <h1 className="text-3xl font-black text-gray-800">Status</h1>
-                        <p className="text-gray-500 mt-2 font-medium">
-                            View the real-time electricity status of all feeders in the system
-                        </p>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div>
+                            <h1 className="text-3xl font-black text-gray-800 tracking-tight">Status</h1>
+                            <p className="text-gray-500 mt-2 font-medium">
+                                View the real-time electricity status of all feeders in the system
+                            </p>
+                        </div>
+
+                        {/* View Switcher / Diagnostics Link */}
+                        <div className="flex items-center gap-2 self-start sm:self-auto">
+                            <button
+                                onClick={handleRefresh}
+                                disabled={isFeedersFetching || isStatusesFetching}
+                                className="px-3 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5"
+                                title="Sync Grid Data"
+                            >
+                                <RefreshCw size={14} className={(isFeedersFetching || isStatusesFetching) ? "animate-spin text-blue-600" : ""} />
+                                <span>{(isFeedersFetching || isStatusesFetching) ? "Syncing..." : "Sync"}</span>
+                            </button>
+                            <Link
+                                to="/status/diagnostics"
+                                className="px-4 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border border-blue-200"
+                            >
+                                <Activity size={14} />
+                                <span>Diagnostics & History</span>
+                            </Link>
+                        </div>
                     </div>
 
                     {/* System Status Summary */}
@@ -204,7 +258,7 @@ const AllStatus = () => {
                         <div>
                             <p className="text-sm text-blue-600 font-semibold">System Status</p>
                             <p className={`text-lg font-bold ${systemStatusInfo.textColor}`}>
-                                {activeFeedersCount} / {feeders.length} Feeders Active
+                                {activeFeedersCount} / {enrichedFeeders.length} Feeders Active
                             </p>
                         </div>
                     </div>
@@ -232,11 +286,9 @@ const AllStatus = () => {
                     )}
                 </div>
 
-                {/* Loading State */}
+                {/* Loading Skeleton State (Eliminates CLS) */}
                 {loading ? (
-                    <div className="flex justify-center items-center h-96">
-                        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
-                    </div>
+                    <FeederCardSkeleton />
                 ) : filteredFeeders.length === 0 ? (
                     <div className="bg-white rounded-2xl p-12 text-center border border-gray-100">
                         <AlertCircle size={48} className="mx-auto text-gray-300 mb-4" />

@@ -38,11 +38,11 @@ const auditSchema = new mongoose.Schema({
     index: true
   },
 
-  // Company context
+  // Company context (optional for global platform-owner actions such as country/state management)
   companyId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Company',
-    required: true,
+    required: false,
     index: true
   },
 
@@ -71,7 +71,7 @@ const auditSchema = new mongoose.Schema({
   resourceType: {
     type: String,
     required: true,
-    enum: ['feeder', 'substation', 'ward', 'lga', 'state', 'company', 'user', 'notification', 'workflow', 'approval', 'custom']
+    enum: ['feeder', 'substation', 'ward', 'lga', 'state', 'country', 'company', 'user', 'notification', 'workflow', 'approval', 'custom']
   },
   resourceId: {
     type: mongoose.Schema.Types.ObjectId,

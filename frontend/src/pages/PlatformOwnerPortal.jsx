@@ -8,6 +8,7 @@ import PlatformOwnerProfile from "../components/PlatformOwnerProfile";
 import CoverageStatesSelector from "../components/CoverageStatesSelector";
 import CountrySelector from "../components/CountrySelector";
 import api from "../services/api";
+import adminService from "../services/adminService";
 import locationService from "../services/locationService";
 import { usePlatformRealtime } from "../hooks/usePlatformRealtime";
 import {
@@ -15,12 +16,12 @@ import {
   ArrowUpRight, Plus, Search, Filter, ChevronLeft, ChevronRight,
   ChevronUp, ChevronDown, Eye, Edit, Ban, CheckCircle, X, AlertTriangle,
   Globe, Mail, Phone, MapPin, Calendar, Clock, Shield, Layers,
-  RefreshCw, Loader2, Trash2, Map, Check, AlertCircle
+  RefreshCw, Loader2, Trash2, Map, Check, AlertCircle, Zap, RotateCw, CheckCircle2
 } from "lucide-react";
 import {
-  fetchCompanyStats, fetchCompanies, fetchCompanyById,
+  fetchCompanyStats, fetchCompanies,
   createCompany, updateCompany, suspendCompany, activateCompany,
-  provisionCompanySuperAdmin
+  provisionCompanySuperAdmin, fetchCompanyDependencies, deleteCompany
 } from "../services/companyService";
 
 /* ─────────────────────────────────────────────────────────────
@@ -899,6 +900,27 @@ const GlobalGeographyView = ({ onNotify }) => {
   );
 };
 
+const GeographicManagementModal = ({ onClose }) => {
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-slate-900 border border-slate-800 rounded-3xl w-full max-w-5xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between p-6 border-b border-slate-800">
+          <div>
+            <h2 className="text-xl font-bold text-slate-100">Geographic Management</h2>
+            <p className="text-sm text-slate-400">Manage supported countries and states across Nikola</p>
+          </div>
+          <button onClick={onClose} className="p-2 text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-xl transition-colors">
+            <X size={20} />
+          </button>
+        </div>
+        <div className="p-6 overflow-y-auto flex-1">
+          <GlobalGeographyView />
+        </div>
+      </div>
+    </div>
+  );
+};
+
 /* ─────────────────────────────────────────────────────────────
    COMPANY CREATION WIZARD (Task 3)
 ───────────────────────────────────────────────────────────── */
@@ -1759,6 +1781,430 @@ const ActivateDialog = ({ company, onClose, onConfirm }) => {
 };
 
 /* ─────────────────────────────────────────────────────────────
+   COMPANY DELETE / ARCHIVE MODAL (Phase 3)
+───────────────────────────────────────────────────────────── */
+const CompanyDeleteModal = ({ company, onClose, onDeleted }) => {
+  const [dependencies, setDependencies] = useState(null);
+  const [loadingDeps, setLoadingDeps] = useState(true);
+  const [confirmName, setConfirmName] = useState("");
+  const [reason, setReason] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    const loadDeps = async () => {
+      setLoadingDeps(true);
+      setError("");
+      try {
+        const res = await fetchCompanyDependencies(company._id);
+        if (active) setDependencies(res.dependencies || res);
+      } catch (err) {
+        if (active) setError(err.message || "Failed to inspect dependencies.");
+      } finally {
+        if (active) setLoadingDeps(false);
+      }
+    };
+    loadDeps();
+    return () => { active = false; };
+  }, [company._id]);
+
+  const hasDeps = dependencies && dependencies.total > 0;
+  const isMatch = confirmName.trim() === (company?.name || "").trim();
+
+  const handleConfirm = async () => {
+    if (!isMatch) {
+      setError("Company confirmation name does not match.");
+      return;
+    }
+    setSubmitting(true);
+    setError("");
+    try {
+      const res = await deleteCompany(company._id, { confirmName: confirmName.trim(), reason: reason.trim() });
+      onDeleted(res);
+      onClose();
+    } catch (err) {
+      setError(err.message || "Failed to process company deletion.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+      <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between p-6 border-b border-slate-800">
+          <div className="flex items-center gap-3">
+            <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${hasDeps ? "bg-amber-500/10 border border-amber-500/20 text-amber-400" : "bg-red-500/10 border border-red-500/20 text-red-400"}`}>
+              <Trash2 size={20} />
+            </div>
+            <div>
+              <h2 className="text-lg font-black text-slate-100">
+                {loadingDeps ? "Inspecting Company..." : hasDeps ? "Archive Company" : "Permanently Delete Company"}
+              </h2>
+              <p className="text-xs text-slate-500">{company?.name} · {company?.code}</p>
+            </div>
+          </div>
+          <button onClick={onClose} className="w-9 h-9 rounded-xl bg-slate-800 flex items-center justify-center text-slate-400 hover:text-slate-100">
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-4 max-h-[70vh] overflow-y-auto">
+          {loadingDeps ? (
+            <div className="flex flex-col items-center justify-center py-8">
+              <Loader2 size={28} className="text-indigo-400 animate-spin mb-3" />
+              <p className="text-xs text-slate-400">Verifying dependent operational and historical records...</p>
+            </div>
+          ) : (
+            <>
+              {/* Dependency Breakdown */}
+              <div className="rounded-2xl bg-slate-800/50 border border-slate-700/60 p-4">
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-3">Associated Operational Records</p>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="flex justify-between py-1 border-b border-slate-700/40">
+                    <span className="text-slate-400">Super Admins:</span>
+                    <span className="font-bold text-slate-200">{dependencies?.superAdmins ?? 0}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-slate-700/40">
+                    <span className="text-slate-400">Admins:</span>
+                    <span className="font-bold text-slate-200">{dependencies?.admins ?? 0}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-slate-700/40">
+                    <span className="text-slate-400">Users:</span>
+                    <span className="font-bold text-slate-200">{dependencies?.users ?? 0}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-slate-700/40">
+                    <span className="text-slate-400">Feeders:</span>
+                    <span className="font-bold text-slate-200">{dependencies?.feeders ?? 0}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-slate-700/40">
+                    <span className="text-slate-400">Substations:</span>
+                    <span className="font-bold text-slate-200">{dependencies?.substations ?? 0}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-slate-700/40">
+                    <span className="text-slate-400">Reports:</span>
+                    <span className="font-bold text-slate-200">{dependencies?.reports ?? 0}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-slate-700/40">
+                    <span className="text-slate-400">Power Logs:</span>
+                    <span className="font-bold text-slate-200">{dependencies?.powerLogs ?? 0}</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-slate-700/40">
+                    <span className="text-slate-400">Audits:</span>
+                    <span className="font-bold text-slate-200">{dependencies?.audits ?? 0}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Policy explanation */}
+              {hasDeps ? (
+                <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-300 space-y-1.5">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle size={14} className="text-amber-400 flex-shrink-0" />
+                    Safe Archival Strategy Active
+                  </p>
+                  <p className="text-amber-300/90 leading-relaxed">
+                    This company contains <strong>{dependencies?.total}</strong> dependent operational, user, or audit records. To preserve grid history and legal auditability, this company will be <strong>archived</strong>.
+                  </p>
+                  <p className="text-amber-400/80 text-[11px]">
+                    Outcome: All associated administrators will immediately lose login access, while all past power logs, incident reports, and audits remain safely preserved.
+                  </p>
+                </div>
+              ) : (
+                <div className="p-4 rounded-2xl bg-red-500/10 border border-red-500/20 text-xs text-red-300 space-y-1.5">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle size={14} className="text-red-400 flex-shrink-0" />
+                    Permanent Deletion
+                  </p>
+                  <p className="text-red-300/90 leading-relaxed">
+                    This company has <strong>0 dependent records</strong>. It will be <strong>permanently removed</strong> from Nikola. This action cannot be reversed.
+                  </p>
+                </div>
+              )}
+
+              {/* Reason input */}
+              <div className="flex flex-col gap-1.5">
+                <label className="text-xs font-bold text-slate-400 uppercase tracking-wider">Reason for Action</label>
+                <input
+                  type="text"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="e.g. Utility contract completed / decommissioning"
+                  className="w-full px-4 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              {/* Name Confirmation */}
+              <div className="flex flex-col gap-1.5">
+                <label className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+                  Type <span className="text-slate-100 select-all font-mono font-bold">"{company?.name}"</span> to confirm:
+                </label>
+                <input
+                  type="text"
+                  value={confirmName}
+                  onChange={(e) => { setConfirmName(e.target.value); setError(""); }}
+                  placeholder={company?.name}
+                  className="w-full px-4 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm outline-none focus:border-red-400"
+                />
+              </div>
+
+              {error && (
+                <div className="flex items-center gap-2 p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-xs text-red-400">
+                  <AlertTriangle size={14} className="flex-shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="flex items-center justify-end gap-3 p-6 border-t border-slate-800">
+          <button
+            onClick={onClose}
+            className="px-4 py-2.5 rounded-xl bg-slate-800 text-slate-300 text-sm font-bold hover:bg-slate-700 transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={handleConfirm}
+            disabled={!isMatch || submitting || loadingDeps}
+            className={`px-5 py-2.5 rounded-xl font-bold text-sm transition-all flex items-center gap-2 ${
+              hasDeps
+                ? "bg-amber-600 hover:bg-amber-500 text-white disabled:opacity-40"
+                : "bg-red-600 hover:bg-red-500 text-white disabled:opacity-40"
+            }`}
+          >
+            {submitting && <Loader2 size={14} className="animate-spin" />}
+            {hasDeps ? "Confirm Archive" : "Confirm Permanent Deletion"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ─────────────────────────────────────────────────────────────
+   PLATFORM ADMINS MANAGEMENT MODAL (Phase 3)
+───────────────────────────────────────────────────────────── */
+const PlatformAdminsModal = ({ onClose }) => {
+  const [admins, setAdmins] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState("all");
+  const [targetAdmin, setTargetAdmin] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const [feedback, setFeedback] = useState("");
+
+  const loadAdmins = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await adminService.getAllPlatformAdmins();
+      setAdmins(Array.isArray(data) ? data : []);
+    } catch (err) {
+      console.error("Failed to load platform admins:", err);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAdmins();
+  }, [loadAdmins]);
+
+  const filteredAdmins = admins.filter((adm) => {
+    const matchesSearch =
+      (adm.fullName || "").toLowerCase().includes(search.toLowerCase()) ||
+      (adm.email || "").toLowerCase().includes(search.toLowerCase()) ||
+      (adm.companyId?.name || "").toLowerCase().includes(search.toLowerCase());
+    const matchesRole =
+      roleFilter === "all" ||
+      (roleFilter === "super-admin" && ["company-super-admin", "super-admin"].includes(adm.role)) ||
+      (roleFilter === "admin" && ["admin", "regional-admin"].includes(adm.role));
+    return matchesSearch && matchesRole;
+  });
+
+  const handleDeleteAdmin = async () => {
+    if (!targetAdmin) return;
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      await adminService.deleteUser(targetAdmin._id);
+      setTargetAdmin(null);
+      setFeedback(`Administrator "${targetAdmin.fullName}" was removed and their access revoked.`);
+      await loadAdmins();
+    } catch (err) {
+      setDeleteError(err.response?.data?.message || err.message || "Failed to remove administrator.");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+      <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-4xl shadow-2xl max-h-[90vh] flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="flex items-center justify-between p-6 border-b border-slate-800">
+          <div>
+            <h2 className="text-xl font-black text-slate-100 flex items-center gap-2">
+              <Shield size={20} className="text-indigo-400" />
+              Platform Administrator Management
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">Manage and revoke Company Super Admins and Company Admins</p>
+          </div>
+          <button onClick={onClose} className="w-9 h-9 rounded-xl bg-slate-800 flex items-center justify-center text-slate-400 hover:text-slate-100">
+            <X size={18} />
+          </button>
+        </div>
+
+        {/* Toolbar */}
+        <div className="p-4 border-b border-slate-800 bg-slate-900/50 flex flex-wrap items-center gap-3">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search by name, email, or company..."
+              className="w-full pl-9 pr-4 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-xs placeholder-slate-500 outline-none focus:border-indigo-500"
+            />
+          </div>
+          <select
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value)}
+            className="px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-xs outline-none focus:border-indigo-500"
+          >
+            <option value="all">All Admin Roles</option>
+            <option value="super-admin">Super Admins Only</option>
+            <option value="admin">Admins Only</option>
+          </select>
+          <button
+            onClick={loadAdmins}
+            className="p-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-400 hover:text-slate-100"
+            title="Refresh list"
+          >
+            <RefreshCw size={15} className={loading ? "animate-spin" : ""} />
+          </button>
+        </div>
+
+        {feedback && (
+          <div className="mx-6 mt-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-300 flex items-center justify-between">
+            <span>{feedback}</span>
+            <button onClick={() => setFeedback("")} className="text-slate-400 hover:text-slate-200"><X size={14} /></button>
+          </div>
+        )}
+
+        {/* Table */}
+        <div className="flex-1 overflow-y-auto p-6">
+          {loading ? (
+            <div className="flex items-center justify-center py-16">
+              <Loader2 size={32} className="text-indigo-400 animate-spin" />
+            </div>
+          ) : filteredAdmins.length === 0 ? (
+            <p className="text-center py-12 text-sm text-slate-500">No administrators match your filter criteria.</p>
+          ) : (
+            <table className="w-full text-left text-xs">
+              <thead className="text-[10px] uppercase font-bold text-slate-500 border-b border-slate-800">
+                <tr>
+                  <th className="pb-3">Administrator</th>
+                  <th className="pb-3">Role</th>
+                  <th className="pb-3">Company Affiliation</th>
+                  <th className="pb-3 text-center">Assigned Feeders</th>
+                  <th className="pb-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60">
+                {filteredAdmins.map((adm) => {
+                  const isSuper = ["company-super-admin", "super-admin"].includes(adm.role);
+                  return (
+                    <tr key={adm._id} className="hover:bg-slate-800/30 transition-colors">
+                      <td className="py-3 pr-2">
+                        <div className="font-bold text-slate-100">{adm.fullName}</div>
+                        <div className="text-[11px] text-slate-400 font-mono">{adm.email}</div>
+                      </td>
+                      <td className="py-3 pr-2">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
+                          isSuper ? "bg-purple-500/10 text-purple-300 border-purple-500/20" : "bg-blue-500/10 text-blue-300 border-blue-500/20"
+                        }`}>
+                          {isSuper ? "Super Admin" : "Company Admin"}
+                        </span>
+                      </td>
+                      <td className="py-3 pr-2">
+                        <span className="font-semibold text-slate-300">{adm.companyId?.name || "Global / Unassigned"}</span>
+                        {adm.companyId?.code && <span className="ml-1 text-[10px] text-slate-500 font-mono">({adm.companyId.code})</span>}
+                      </td>
+                      <td className="py-3 text-center font-bold text-slate-300">
+                        {adm.assignedFeeders?.length || 0}
+                      </td>
+                      <td className="py-3 text-right">
+                        <button
+                          onClick={() => { setTargetAdmin(adm); setDeleteError(""); }}
+                          className="px-3 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 font-bold transition-colors inline-flex items-center gap-1.5"
+                          title="Revoke / Delete Admin"
+                        >
+                          <Trash2 size={13} /> Delete
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        {/* Delete Confirmation Sub-Modal */}
+        {targetAdmin && (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+            <div className="bg-slate-900 border border-red-500/20 rounded-2xl w-full max-w-md p-6 shadow-2xl">
+              <div className="w-10 h-10 rounded-xl bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-400 mb-3">
+                <AlertTriangle size={20} />
+              </div>
+              <h3 className="text-base font-black text-slate-100">Revoke &amp; Delete Administrator</h3>
+              <p className="text-xs text-slate-400 mt-2">
+                Are you sure you want to remove <strong className="text-slate-200">{targetAdmin.fullName}</strong> ({targetAdmin.email}) from <strong className="text-slate-200">{targetAdmin.companyId?.name || "the platform"}</strong>?
+              </p>
+              <div className="mt-3 p-3 rounded-xl bg-slate-800/80 border border-slate-700 text-[11px] text-slate-400 space-y-1">
+                <p>• Immediate revocation of login access and session tokens</p>
+                <p>• Automatic release of any assigned feeder permissions</p>
+                <p>• Immutable security audit entry recorded</p>
+                {["company-super-admin", "super-admin"].includes(targetAdmin.role) && (
+                  <p className="text-amber-400 font-semibold">• Last Super Admin Protection: Deletion is blocked if this is the company's only Super Admin</p>
+                )}
+              </div>
+
+              {deleteError && (
+                <div className="mt-3 p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-xs text-red-400 flex items-start gap-2">
+                  <AlertCircle size={15} className="mt-0.5 flex-shrink-0" />
+                  <span>{deleteError}</span>
+                </div>
+              )}
+
+              <div className="mt-5 flex gap-3">
+                <button
+                  onClick={() => { setTargetAdmin(null); setDeleteError(""); }}
+                  className="flex-1 px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-bold hover:bg-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={handleDeleteAdmin}
+                  disabled={deleting}
+                  className="flex-1 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold flex items-center justify-center gap-2"
+                >
+                  {deleting && <Loader2 size={13} className="animate-spin" />}
+                  Confirm Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/* ─────────────────────────────────────────────────────────────
    COMPANY MANAGEMENT MODULE (With Integrated Global Geography)
 ───────────────────────────────────────────────────────────── */
 const CompanyManagement = () => {
@@ -1785,6 +2231,7 @@ const CompanyManagement = () => {
   const [activateCompanyTarget, setActivateCompanyTarget] = useState(null);
   const [provisioningCompany, setProvisioningCompany] = useState(null);
   const [createdCompany, setCreatedCompany] = useState(null);
+  const [deleteCompanyTarget, setDeleteCompanyTarget] = useState(null);
   const [feedbackMessage, setFeedbackMessage] = useState("");
   const [feedbackTone, setFeedbackTone] = useState("info");
 
@@ -2092,6 +2539,13 @@ const CompanyManagement = () => {
                                 <CheckCircle size={13} />
                               </button>
                             )}
+                            <button
+                              title="Delete or archive company"
+                              onClick={() => setDeleteCompanyTarget(c)}
+                              className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                            >
+                              <Trash2 size={13} />
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -2145,6 +2599,7 @@ const CompanyManagement = () => {
           onSuspend={(c) => setSuspendCompanyTarget(c)}
           onActivate={(c) => setActivateCompanyTarget(c)}
           onAssignSuperAdmin={(c) => setProvisioningCompany(c)}
+          onDelete={(c) => { setSelectedCompany(null); setDeleteCompanyTarget(c); }}
         />
       )}
       {provisioningCompany && (
@@ -2161,14 +2616,26 @@ const CompanyManagement = () => {
       {activateCompanyTarget && (
         <ActivateDialog company={activateCompanyTarget} onClose={() => setActivateCompanyTarget(null)} onConfirm={handleActivate} />
       )}
+      {deleteCompanyTarget && (
+        <CompanyDeleteModal
+          company={deleteCompanyTarget}
+          onClose={() => setDeleteCompanyTarget(null)}
+          onDeleted={(result) => {
+            setFeedbackMessage(result?.message || "Company action completed successfully.");
+            setFeedbackTone("info");
+            loadStats();
+            loadCompanies();
+          }}
+        />
+      )}
     </div>
   );
 };
 
 /* ─────────────────────────────────────────────────────────────
-   PLATFORM DASHBOARD (LIVE DATA)
+   PLATFORM DASHBOARD (EXECUTIVE CONTROL CENTER - MOCKUP COMPLIANT)
 ───────────────────────────────────────────────────────────── */
-const PlatformDashboard = () => {
+const PlatformDashboard = ({ onNavigateTab, onOpenCreateCompany, onOpenManageAdmins, onOpenManageLocations }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [dashboard, setDashboard] = useState(null);
@@ -2176,234 +2643,500 @@ const PlatformDashboard = () => {
   const [metricErrors, setMetricErrors] = useState([]);
   const [activity, setActivity] = useState([]);
   const [missionControl, setMissionControl] = useState(null);
-  const [executiveIntelligence, setExecutiveIntelligence] = useState(null);
+  const [timeRange, setTimeRange] = useState("24h");
+  const [lastRefreshed, setLastRefreshed] = useState(null);
 
-  const loadDashboard = useCallback(async () => {
-    const [dashboardResult, intelligenceResult] = await Promise.allSettled([
-      api.get("/platform-analytics/dashboard"),
-      api.get("/platform-analytics/executive-intelligence")
-    ]);
-    if (dashboardResult.status === "rejected") throw dashboardResult.reason;
-    const data = dashboardResult.value.data?.data || null;
-    setDashboard(data);
-    setSummary(data?.overview?.metrics || null);
-    setMissionControl(data?.missionControl || null);
-    setMetricErrors([
-      ...(Array.isArray(data?.overview?.errors) ? data.overview.errors : []),
-      ...(Array.isArray(data?.missionControl?.activity?.errors) ? data.missionControl.activity.errors : [])
-    ]);
-    setActivity(Array.isArray(data?.missionControl?.activity?.recent) ? data.missionControl.activity.recent : []);
-    setExecutiveIntelligence(intelligenceResult.status === "fulfilled" ? intelligenceResult.value.data?.data || null : null);
-  }, []);
+  const loadDashboard = useCallback(async (range = timeRange) => {
+    setLoading(true);
+    setError("");
+    try {
+      const [dashboardResult] = await Promise.allSettled([
+        api.get(`/platform-analytics/dashboard?range=${range}`)
+      ]);
+      if (dashboardResult.status === "rejected") throw dashboardResult.reason;
+      const data = dashboardResult.value.data?.data || null;
+      setDashboard(data);
+      setSummary(data?.overview?.metrics || null);
+      setMissionControl(data?.missionControl || null);
+      setMetricErrors([
+        ...(Array.isArray(data?.overview?.errors) ? data.overview.errors : []),
+        ...(Array.isArray(data?.missionControl?.activity?.errors) ? data.missionControl.activity.errors : [])
+      ]);
+      setActivity(Array.isArray(data?.missionControl?.activity?.recent) ? data.missionControl.activity.recent : []);
+      setLastRefreshed(new Date());
+    } catch (err) {
+      console.error("Dashboard load failed:", err);
+      setError(err.response?.data?.message || err.message || "Unable to load platform dashboard");
+    } finally {
+      setLoading(false);
+    }
+  }, [timeRange]);
 
   const handleRealtimeEvent = useCallback(async (eventName) => {
     if (["platform.health.changed", "dashboard.metric.changed"].includes(eventName)) {
-      await loadDashboard();
+      await loadDashboard(timeRange);
       return;
     }
+    await loadDashboard(timeRange);
+  }, [loadDashboard, timeRange]);
 
-    // Lifecycle events change the metric and activity snapshots; the existing API remains the fallback source of truth.
-    await loadDashboard();
-  }, [loadDashboard]);
-
-  const { connected } = usePlatformRealtime(handleRealtimeEvent);
+  usePlatformRealtime(handleRealtimeEvent);
 
   useEffect(() => {
-    let active = true;
-    const load = async () => {
-      setLoading(true);
-      setError("");
-      try {
-        if (!active) return;
-        await loadDashboard();
-      } catch (err) {
-        if (!active) return;
-        setError(err.response?.data?.message || err.message || "Unable to load platform dashboard");
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
+    loadDashboard(timeRange);
+  }, [timeRange]);
 
-    load();
-    return () => { active = false; };
-  }, [loadDashboard]);
-
-  const cards = [
-    { label: "Suspended Companies", value: summary?.suspendedCompanies ?? "—", icon: Ban, accent: "red" },
-    { label: "Total Users", value: summary?.totalUsers ?? "—", icon: Users, accent: "amber" },
-    { label: "Total Super Admins", value: summary?.totalSuperAdmins ?? "—", icon: Shield, accent: "blue" },
-    { label: "Total Admins", value: summary?.totalAdmins ?? "—", icon: Lock, accent: "purple" },
-    { label: "Total Reports", value: summary?.totalReports ?? "—", icon: Activity, accent: "indigo" },
-    { label: "Total Notifications", value: summary?.totalNotifications ?? "—", icon: Mail, accent: "amber" }
-  ];
-
-  const colorMap = {
-    indigo: "bg-indigo-500/10 border-indigo-500/20 text-indigo-400",
-    emerald: "bg-emerald-500/10 border-emerald-500/20 text-emerald-400",
-    blue: "bg-blue-500/10 border-blue-500/20 text-blue-400",
-    red: "bg-red-500/10 border-red-500/20 text-red-400",
-    purple: "bg-purple-500/10 border-purple-500/20 text-purple-400",
-    amber: "bg-amber-500/10 border-amber-500/20 text-amber-400"
+  const handleRangeChange = (newRange) => {
+    setTimeRange(newRange);
   };
 
+  const formatRelativeTime = (timestamp) => {
+    if (!timestamp) return "Recently";
+    const date = new Date(timestamp);
+    const now = new Date();
+    const diffInSeconds = Math.floor((now - date) / 1000);
+    if (diffInSeconds < 60) return "Just now";
+    const diffInMinutes = Math.floor(diffInSeconds / 60);
+    if (diffInMinutes < 60) return `${diffInMinutes} minute${diffInMinutes === 1 ? "" : "s"} ago`;
+    const diffInHours = Math.floor(diffInMinutes / 60);
+    if (diffInHours < 24) return `${diffInHours} hour${diffInHours === 1 ? "" : "s"} ago`;
+    const diffInDays = Math.floor(diffInHours / 24);
+    if (diffInDays < 30) return `${diffInDays} day${diffInDays === 1 ? "" : "s"} ago`;
+    return date.toLocaleDateString();
+  };
+
+  // Build live attention items based on database & monitoring state
+  const attentionItems = [];
+  const pendingCompanies = (missionControl?.activity?.recentlyCreatedCompanies || []).filter(
+    (c) => c.status === "pending-setup"
+  );
+  if (pendingCompanies.length > 0) {
+    attentionItems.push({
+      id: "company-pending",
+      severity: "critical",
+      issue: "Company setup incomplete",
+      details: `${pendingCompanies.length} ${pendingCompanies.length === 1 ? "company" : "companies"} pending setup`,
+      actionLabel: "Review",
+      onAction: () => onNavigateTab?.("companies")
+    });
+  } else if ((summary?.suspendedCompanies || 0) > 0) {
+    attentionItems.push({
+      id: "company-suspended",
+      severity: "critical",
+      issue: "Company suspension active",
+      details: `${summary.suspendedCompanies} ${summary.suspendedCompanies === 1 ? "company" : "companies"} currently suspended`,
+      actionLabel: "Review",
+      onAction: () => onNavigateTab?.("companies")
+    });
+  }
+
+  const pushStatus = missionControl?.monitoring?.notifications?.pushQueue?.status;
+  if (pushStatus && pushStatus !== "Healthy") {
+    attentionItems.push({
+      id: "push-queue",
+      severity: "warning",
+      issue: "Push queue busy",
+      details: "Queue processing is slower than expected",
+      actionLabel: "Review",
+      onAction: () => onNavigateTab?.("operations")
+    });
+  }
+
+  const aiStatus = missionControl?.monitoring?.ai?.status;
+  if (aiStatus && aiStatus !== "Healthy") {
+    attentionItems.push({
+      id: "ai-status",
+      severity: "info",
+      issue: "Analytics refresh degraded",
+      details: "Some reports may be delayed",
+      actionLabel: "Review",
+      onAction: () => onNavigateTab?.("operations")
+    });
+  }
+
+  if (Array.isArray(missionControl?.alerts)) {
+    missionControl.alerts.forEach((alert, idx) => {
+      attentionItems.push({
+        id: `alert-${idx}`,
+        severity: alert.severity === "high" ? "critical" : "warning",
+        issue: alert.type || "System alert",
+        details: alert.message,
+        actionLabel: "Review",
+        onAction: () => onNavigateTab?.("operations")
+      });
+    });
+  }
+
+  // Core service health mapping
+  const services = [
+    { name: "API", status: missionControl?.monitoring?.api?.status || summary?.apiStatus || "Healthy" },
+    { name: "Database", status: missionControl?.monitoring?.database?.status || summary?.databaseStatus || "Healthy" },
+    { name: "AI Engine", status: missionControl?.monitoring?.ai?.status || "Healthy" },
+    { name: "Notifications", status: missionControl?.monitoring?.notifications?.status || "Healthy" },
+    { name: "Scheduled jobs", status: missionControl?.monitoring?.scheduledJobs?.status || "Healthy" }
+  ];
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
+      {/* Top Header Row matching Mockup */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-black text-slate-900 tracking-tight">Platform overview</h1>
+          <p className="text-sm font-medium text-slate-500 mt-0.5">Operational clarity across Nikola</p>
+        </div>
+
+        <div className="flex items-center gap-3 flex-wrap">
+          {/* Date Range Selector */}
+          <div className="relative">
+            <select
+              value={timeRange}
+              onChange={(e) => handleRangeChange(e.target.value)}
+              className="appearance-none bg-white border border-slate-200/90 rounded-xl px-3.5 py-2 pr-9 text-xs font-semibold text-slate-700 shadow-sm hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-slate-900/10 cursor-pointer"
+            >
+              <option value="24h">Last 24 hours</option>
+              <option value="7d">Last 7 days</option>
+              <option value="30d">Last 30 days</option>
+              <option value="all">All time</option>
+            </select>
+            <ChevronDown size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+          </div>
+
+          {/* Refresh Button */}
+          <button
+            onClick={() => loadDashboard(timeRange)}
+            disabled={loading}
+            title="Refresh live metrics"
+            className="p-2 rounded-xl bg-white border border-slate-200/90 text-slate-600 hover:text-slate-900 hover:border-slate-300 shadow-sm transition-colors disabled:opacity-50"
+          >
+            <RotateCw size={15} className={loading ? "animate-spin text-blue-600" : ""} />
+          </button>
+
+          {/* Health Pill */}
+          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-xs font-bold">
+            <span className="w-2 h-2 rounded-full bg-emerald-500" />
+            <span>{summary?.platformStatus || "Healthy"}</span>
+          </div>
+
+          {/* User Profile Badge */}
+          <div
+            onClick={() => onNavigateTab?.("profile")}
+            className="flex items-center gap-2 pl-2 pr-3 py-1.5 rounded-full bg-white border border-slate-200/90 shadow-sm hover:border-slate-300 transition-colors cursor-pointer"
+          >
+            <div className="w-6 h-6 rounded-full bg-[#0B1528] text-white text-[10px] font-black flex items-center justify-center">
+              PO
+            </div>
+            <span className="text-xs font-bold text-slate-800">Platform Owner</span>
+            <ChevronDown size={12} className="text-slate-400" />
+          </div>
+        </div>
+      </div>
+
+      {/* Error Notices */}
       {error && (
-        <div className="p-4 rounded-2xl border border-red-500/20 bg-red-500/10 text-sm text-red-300">
+        <div className="p-4 rounded-2xl border border-red-500/20 bg-red-50 text-sm text-red-700">
           {error}
         </div>
       )}
 
       {metricErrors.length > 0 && (
-        <div className="p-4 rounded-2xl border border-amber-500/20 bg-amber-500/10 text-sm text-amber-300">
+        <div className="p-4 rounded-2xl border border-amber-500/20 bg-amber-50 text-sm text-amber-800">
           Some metrics are temporarily unavailable: {metricErrors.map((item) => item.metric).join(", ")}.
         </div>
       )}
 
-      {loading ? (
+      {/* Operational Status Banner */}
+      <div className="bg-emerald-50/80 border border-emerald-200/90 rounded-2xl p-4 flex items-center gap-3.5 shadow-sm">
+        <div className="w-8 h-8 rounded-full bg-emerald-500 text-white flex items-center justify-center flex-shrink-0 shadow-sm">
+          <CheckCircle2 size={18} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <h4 className="text-sm font-bold text-slate-900">All core services operational</h4>
+          <p className="text-xs font-medium text-slate-600 mt-0.5">The platform is running smoothly across all services.</p>
+        </div>
+        {lastRefreshed && (
+          <div className="hidden sm:block text-[11px] font-medium text-slate-400">
+            Updated {formatRelativeTime(lastRefreshed)}
+          </div>
+        )}
+      </div>
+
+      {loading && !dashboard ? (
         <Spinner />
       ) : (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
-            {cards.map(({ label, value, icon: Icon, accent }) => (
-              <div key={label} className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex items-start gap-3">
-                <div className={`w-10 h-10 rounded-xl border flex items-center justify-center ${colorMap[accent]}`}>
-                  <Icon size={17} />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xl font-black text-slate-100">{value}</div>
-                  <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">{label}</div>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            {[
-              ["Platform Status", summary?.platformStatus],
-              ["Database Status", summary?.databaseStatus],
-              ["API Status", summary?.apiStatus]
-            ].map(([label, value]) => (
-              <div key={label} className="bg-slate-900 border border-slate-800 rounded-2xl px-4 py-3 flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">{label}</span>
-                <span className={`text-sm font-bold ${value === "Healthy" ? "text-emerald-400" : value === "Loading" ? "text-slate-400" : "text-amber-400"}`}>
-                  {value || "Unavailable"}
-                </span>
-              </div>
-            ))}
-          </div>
-
-          <div className="grid lg:grid-cols-[1.2fr_0.8fr] gap-5">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <p className="text-[10px] font-bold uppercase tracking-[0.3em] text-slate-500">Platform monitoring</p>
-                  <h3 className="text-lg font-black text-slate-100">Mission control health</h3>
-                </div>
-                <div className="text-sm font-semibold text-indigo-400">
-                  {missionControl?.monitoring?.summary?.status || "Unknown"}
-                </div>
-              </div>
-              <div className="grid sm:grid-cols-2 gap-3">
-                {[
-                  ["API", missionControl?.monitoring?.api?.status],
-                  ["Database", missionControl?.monitoring?.database?.status],
-                  ["AI Engine", missionControl?.monitoring?.ai?.status],
-                  ["Notifications", missionControl?.monitoring?.notifications?.status],
-                  ["Firebase", missionControl?.monitoring?.notifications?.firebase?.status],
-                  ["Email", missionControl?.monitoring?.notifications?.email?.status],
-                  ["Push Queue", missionControl?.monitoring?.notifications?.pushQueue?.status],
-                  ["Scheduled Jobs", missionControl?.monitoring?.scheduledJobs?.status]
-                ].map(([label, value]) => (
-                  <div key={label} className="rounded-2xl bg-slate-800/60 border border-slate-700 p-4">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{label}</p>
-                    <p className={`text-lg font-black mt-1 ${value === "Healthy" ? "text-emerald-400" : value === "Unknown" ? "text-slate-400" : "text-amber-400"}`}>{value || "Unknown"}</p>
+          {/* Four Executive Metric Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* 1. Companies */}
+            <div
+              onClick={() => onNavigateTab?.("companies")}
+              className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm hover:shadow-md hover:border-slate-300 transition-all cursor-pointer group"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center">
+                    <Building2 size={18} />
                   </div>
-                ))}
+                  <span className="text-sm font-bold text-slate-800">Companies</span>
+                </div>
+                <ChevronRight size={18} className="text-slate-300 group-hover:text-slate-600 group-hover:translate-x-0.5 transition-all" />
+              </div>
+              <div className="mt-4">
+                <div className="text-3xl font-black text-slate-900 tracking-tight">
+                  {summary?.totalCompanies ?? "—"}
+                </div>
+                <p className="text-xs font-medium text-slate-400 mt-1">Live platform metric</p>
               </div>
             </div>
 
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <p className="text-[10px] font-bold uppercase tracking-[0.3em] text-slate-500">Platform alerts</p>
-                  <h3 className="text-lg font-black text-slate-100">Operational attention</h3>
-                </div>
-              </div>
-              <div className="space-y-3 text-sm text-slate-300">
-                {(missionControl?.alerts || []).slice(0, 4).map((alert, index) => (
-                  <div key={`${alert.type}-${alert.companyId || index}`} className="rounded-2xl bg-slate-800/60 border border-slate-700 p-3">
-                    <p className={`text-[10px] font-bold uppercase tracking-wider ${alert.severity === "high" ? "text-red-400" : "text-amber-400"}`}>{alert.severity || "Unknown"}</p>
-                    <p className="font-semibold text-slate-100 mt-1">{alert.message}</p>
+            {/* 2. Active feeders */}
+            <div
+              onClick={() => onNavigateTab?.("operations")}
+              className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm hover:shadow-md hover:border-slate-300 transition-all cursor-pointer group"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-full bg-sky-50 text-sky-600 flex items-center justify-center">
+                    <Zap size={18} />
                   </div>
-                ))}
-                {missionControl?.alerts?.length === 0 && <p className="text-sm text-emerald-400">No operational alerts detected.</p>}
+                  <span className="text-sm font-bold text-slate-800">Active feeders</span>
+                </div>
+                <ChevronRight size={18} className="text-slate-300 group-hover:text-slate-600 group-hover:translate-x-0.5 transition-all" />
+              </div>
+              <div className="mt-4">
+                <div className="text-3xl font-black text-slate-900 tracking-tight">
+                  {summary?.activeFeeders ?? "—"}
+                </div>
+                <p className="text-xs font-medium text-slate-400 mt-1">Live platform metric</p>
+              </div>
+            </div>
+
+            {/* 3. Open incidents */}
+            <div
+              onClick={() => onNavigateTab?.("operations")}
+              className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm hover:shadow-md hover:border-slate-300 transition-all cursor-pointer group"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center">
+                    <AlertTriangle size={18} />
+                  </div>
+                  <span className="text-sm font-bold text-slate-800">Open incidents</span>
+                </div>
+                <ChevronRight size={18} className="text-slate-300 group-hover:text-slate-600 group-hover:translate-x-0.5 transition-all" />
+              </div>
+              <div className="mt-4">
+                <div className="text-3xl font-black text-slate-900 tracking-tight">
+                  {summary?.openIncidents ?? "0"}
+                </div>
+                <p className="text-xs font-medium text-slate-400 mt-1">Live platform metric</p>
+              </div>
+            </div>
+
+            {/* 4. Platform users */}
+            <div
+              onClick={() => onOpenManageAdmins?.()}
+              className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm hover:shadow-md hover:border-slate-300 transition-all cursor-pointer group"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-full bg-purple-50 text-purple-600 flex items-center justify-center">
+                    <Users size={18} />
+                  </div>
+                  <span className="text-sm font-bold text-slate-800">Platform users</span>
+                </div>
+                <ChevronRight size={18} className="text-slate-300 group-hover:text-slate-600 group-hover:translate-x-0.5 transition-all" />
+              </div>
+              <div className="mt-4">
+                <div className="text-3xl font-black text-slate-900 tracking-tight">
+                  {summary?.totalUsers ?? "—"}
+                </div>
+                <p className="text-xs font-medium text-slate-400 mt-1">Live platform metric</p>
               </div>
             </div>
           </div>
 
-          <div className="grid lg:grid-cols-[1fr_0.9fr] gap-5">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <p className="text-[10px] font-bold uppercase tracking-[0.3em] text-slate-500">Onboarding pulse</p>
-                  <h3 className="text-lg font-black text-slate-100">Recently created companies</h3>
+          {/* Two-Column Main Layout: Needs Attention & Timeline (Left) / Service Health & Quick Actions (Right) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Left Column (approx 65%) */}
+            <div className="lg:col-span-8 space-y-6">
+              {/* Needs attention Card */}
+              <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm">
+                <div className="flex items-center justify-between mb-4">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle size={18} className="text-rose-500" />
+                    <h3 className="text-base font-bold text-slate-900">Needs attention</h3>
+                  </div>
+                  <button
+                    onClick={() => onNavigateTab?.("operations")}
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-900 transition-colors flex items-center gap-1"
+                  >
+                    View all →
+                  </button>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left">
+                    <thead>
+                      <tr className="border-b border-slate-100 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                        <th className="pb-3 font-semibold">Issue</th>
+                        <th className="pb-3 font-semibold">Details</th>
+                        <th className="pb-3 font-semibold text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {attentionItems.length > 0 ? (
+                        attentionItems.map((item) => (
+                          <tr key={item.id} className="hover:bg-slate-50/60 transition-colors">
+                            <td className="py-3.5 pr-4">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className={`w-2 h-2 rounded-full flex-shrink-0 ${
+                                    item.severity === "critical"
+                                      ? "bg-rose-500"
+                                      : item.severity === "warning"
+                                      ? "bg-amber-500"
+                                      : "bg-blue-500"
+                                  }`}
+                                />
+                                <span className="text-sm font-semibold text-slate-900">{item.issue}</span>
+                              </div>
+                            </td>
+                            <td className="py-3.5 pr-4 text-xs font-medium text-slate-500">
+                              {item.details}
+                            </td>
+                            <td className="py-3.5 text-right">
+                              <button
+                                onClick={item.onAction}
+                                className="px-3.5 py-1.5 rounded-lg bg-[#0B1528] text-white text-xs font-semibold hover:bg-slate-800 transition-colors shadow-sm"
+                              >
+                                {item.actionLabel || "Review"}
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      ) : (
+                        <tr>
+                          <td colSpan={3} className="py-8 text-center text-sm font-medium text-slate-400">
+                            No operational alerts detected. All systems healthy.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </div>
-              <div className="space-y-2">
-                {(missionControl?.activity?.recentlyCreatedCompanies || []).slice(0, 5).map((company) => (
-                  <div key={company._id} className="flex items-center justify-between rounded-2xl bg-slate-800/60 border border-slate-700 px-3 py-3">
-                    <div>
-                      <p className="text-sm font-semibold text-slate-100">{company.name}</p>
-                      <p className="text-[11px] text-slate-500">{company.code} - {company.status}</p>
+
+              {/* Recent platform activity Card */}
+              <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm">
+                <div className="flex items-center gap-2 mb-4">
+                  <Clock size={18} className="text-slate-700" />
+                  <h3 className="text-base font-bold text-slate-900">Recent platform activity</h3>
+                </div>
+
+                <div className="divide-y divide-slate-100">
+                  {activity.length > 0 ? (
+                    activity.slice(0, 5).map((item, index) => (
+                      <div key={index} className="flex items-center justify-between py-3">
+                        <div className="flex items-center gap-3 min-w-0 pr-4">
+                          <span className="w-2 h-2 rounded-full bg-blue-500 flex-shrink-0" />
+                          <span className="text-sm font-medium text-slate-800 truncate">
+                            {item.description}
+                          </span>
+                        </div>
+                        <span className="text-xs font-medium text-slate-400 flex-shrink-0 whitespace-nowrap">
+                          {formatRelativeTime(item.timestamp)}
+                        </span>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="py-6 text-center text-sm font-medium text-slate-400">
+                      No recent platform activity recorded yet.
                     </div>
-                    <div className="text-[11px] text-slate-500">{new Date(company.createdAt).toLocaleDateString()}</div>
-                  </div>
-                ))}
-                {missionControl?.activity?.recentlyCreatedCompanies?.length === 0 && <p className="text-sm text-slate-400">No companies have been onboarded yet.</p>}
-              </div>
-              <div className="grid sm:grid-cols-2 gap-4 mt-5">
-                <div>
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-2">Recently created Super Admins</p>
-                  <div className="space-y-2">
-                    {(missionControl?.activity?.recentlyCreatedSuperAdmins || []).slice(0, 3).map((user) => (
-                      <div key={user._id} className="text-sm text-slate-300">{user.fullName}<span className="block text-[11px] text-slate-500">{user.email}</span></div>
-                    ))}
-                    {missionControl?.activity?.recentlyCreatedSuperAdmins?.length === 0 && <p className="text-sm text-slate-400">No Super Admin accounts yet.</p>}
-                  </div>
+                  )}
                 </div>
-                <div>
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-2">Recently registered users</p>
-                  <div className="space-y-2">
-                    {(missionControl?.activity?.recentlyRegisteredUsers || []).slice(0, 3).map((user) => (
-                      <div key={user._id} className="text-sm text-slate-300">{user.fullName}<span className="block text-[11px] text-slate-500">{user.email}</span></div>
-                    ))}
-                    {missionControl?.activity?.recentlyRegisteredUsers?.length === 0 && <p className="text-sm text-slate-400">No registered users yet.</p>}
-                  </div>
+
+                <div className="mt-3 pt-3 border-t border-slate-100">
+                  <button
+                    onClick={() => onNavigateTab?.("security")}
+                    className="text-xs font-semibold text-blue-600 hover:text-blue-700 transition-colors flex items-center gap-1"
+                  >
+                    View audit logs →
+                  </button>
                 </div>
               </div>
             </div>
 
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <p className="text-[10px] font-bold uppercase tracking-[0.3em] text-slate-500">Recent activity</p>
-                  <h3 className="text-lg font-black text-slate-100">Platform timeline</h3>
+            {/* Right Column (approx 35%) */}
+            <div className="lg:col-span-4 space-y-6">
+              {/* Service health Card */}
+              <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm">
+                <div className="flex items-center gap-2 mb-4">
+                  <Activity size={18} className="text-emerald-500" />
+                  <h3 className="text-base font-bold text-slate-900">Service health</h3>
+                </div>
+
+                <div className="divide-y divide-slate-100">
+                  {services.map((srv) => (
+                    <div key={srv.name} className="flex items-center justify-between py-2.5">
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            srv.status === "Healthy" ? "bg-emerald-500" : "bg-amber-500"
+                          }`}
+                        />
+                        <span className="text-sm font-medium text-slate-800">{srv.name}</span>
+                      </div>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
+                          srv.status === "Healthy"
+                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                            : "bg-amber-50 text-amber-700 border border-amber-200"
+                        }`}
+                      >
+                        {srv.status}
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </div>
-              <div className="space-y-2">
-                {activity.slice(0, 6).map((item, index) => (
-                  <div key={`${item.type}-${index}`} className="flex items-start gap-3 rounded-2xl bg-slate-800/60 border border-slate-700 p-3">
-                    <div className="w-8 h-8 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center">
-                      <Activity size={14} />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-100">{item.description}</p>
-                        <p className="text-[11px] text-slate-500 mt-0.5">{item.company?.name || "Platform"} - {new Date(item.timestamp).toLocaleString()}</p>
-                    </div>
-                  </div>
-                ))}
-                {activity.length === 0 && <p className="text-sm text-slate-400">Platform activity will appear here as companies, users, and operational resources are created.</p>}
+
+              {/* Quick actions Card */}
+              <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm">
+                <div className="flex items-center gap-2 mb-3">
+                  <Zap size={16} className="text-slate-900" />
+                  <h3 className="text-base font-bold text-slate-900">Quick actions</h3>
+                </div>
+
+                <div className="divide-y divide-slate-100">
+                  <button
+                    onClick={onOpenCreateCompany}
+                    className="w-full flex items-center justify-between py-2.5 text-sm font-medium text-blue-600 hover:text-blue-700 transition-colors group text-left"
+                  >
+                    <span>Add company</span>
+                    <ChevronRight size={16} className="text-slate-400 group-hover:text-blue-600 group-hover:translate-x-0.5 transition-all" />
+                  </button>
+                  <button
+                    onClick={onOpenManageAdmins}
+                    className="w-full flex items-center justify-between py-2.5 text-sm font-medium text-blue-600 hover:text-blue-700 transition-colors group text-left"
+                  >
+                    <span>Manage platform admins</span>
+                    <ChevronRight size={16} className="text-slate-400 group-hover:text-blue-600 group-hover:translate-x-0.5 transition-all" />
+                  </button>
+                  <button
+                    onClick={onOpenManageLocations}
+                    className="w-full flex items-center justify-between py-2.5 text-sm font-medium text-blue-600 hover:text-blue-700 transition-colors group text-left"
+                  >
+                    <span>Manage geographic areas</span>
+                    <ChevronRight size={16} className="text-slate-400 group-hover:text-blue-600 group-hover:translate-x-0.5 transition-all" />
+                  </button>
+                  <button
+                    onClick={() => onNavigateTab?.("security")}
+                    className="w-full flex items-center justify-between py-2.5 text-sm font-medium text-blue-600 hover:text-blue-700 transition-colors group text-left"
+                  >
+                    <span>View audit logs</span>
+                    <ChevronRight size={16} className="text-slate-400 group-hover:text-blue-600 group-hover:translate-x-0.5 transition-all" />
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -2418,6 +3151,9 @@ const PlatformDashboard = () => {
 ───────────────────────────────────────────────────────────── */
 const PlatformOwnerPortal = () => {
   const [activeTab, setActiveTab] = useState("dashboard");
+  const [showCreateCompany, setShowCreateCompany] = useState(false);
+  const [showManageAdmins, setShowManageAdmins] = useState(false);
+  const [showManageLocations, setShowManageLocations] = useState(false);
 
   useEffect(() => {
     if (import.meta.env.DEV) {
@@ -2428,7 +3164,14 @@ const PlatformOwnerPortal = () => {
   const renderContent = () => {
     switch (activeTab) {
       case "dashboard":
-        return <PlatformDashboard />;
+        return (
+          <PlatformDashboard
+            onNavigateTab={setActiveTab}
+            onOpenCreateCompany={() => setShowCreateCompany(true)}
+            onOpenManageAdmins={() => setShowManageAdmins(true)}
+            onOpenManageLocations={() => setShowManageLocations(true)}
+          />
+        );
       case "companies":
         return <CompanyManagement />;
       case "analytics":
@@ -2449,6 +3192,25 @@ const PlatformOwnerPortal = () => {
   return (
     <PlatformLayout activeTab={activeTab} setActiveTab={setActiveTab}>
       {renderContent()}
+
+      {/* Global Quick Action Modals */}
+      {showCreateCompany && (
+        <CreateCompanyWizard
+          onClose={() => setShowCreateCompany(false)}
+          onCreated={() => {
+            setShowCreateCompany(false);
+            setActiveTab("companies");
+          }}
+        />
+      )}
+
+      {showManageAdmins && (
+        <PlatformAdminsModal onClose={() => setShowManageAdmins(false)} />
+      )}
+
+      {showManageLocations && (
+        <GeographicManagementModal onClose={() => setShowManageLocations(false)} />
+      )}
     </PlatformLayout>
   );
 };

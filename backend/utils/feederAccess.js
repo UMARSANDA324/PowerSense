@@ -8,31 +8,59 @@ import Feeder from "../models/Location/Feeder.js";
  * @returns {Promise<boolean>} - True if user has access, false otherwise
  */
 export const hasFeederAccess = async (user, feederIdentifier) => {
-  // Super admin has access to all feeders
-  if (user.role === "super-admin") {
+  if (!user) return false;
+
+  // Platform owner has global access to all feeders
+  if (user.role === "platform-owner") {
     return true;
   }
 
-  // Regular admin must have this feeder in their assignedFeeders
-  if (user.role === "admin") {
+  const isObjectId = mongoose.Types.ObjectId.isValid(feederIdentifier);
+  const query = isObjectId 
+    ? { _id: feederIdentifier } 
+    : { name: feederIdentifier };
+
+  // Super admin has access to all feeders in their company
+  if (user.role === "super-admin" || user.role === "company-super-admin") {
+    if (user.companyId) {
+      const feeder = await Feeder.findOne({
+        ...query,
+        companyId: user.companyId
+      });
+      return !!feeder;
+    }
+    // If no companyId specified on super admin, check if feeder exists
+    const feeder = await Feeder.findOne(query);
+    return !!feeder;
+  }
+
+  // Regular admin / regional admin must have this feeder in their assignedFeeders
+  if (user.role === "admin" || user.role === "regional-admin") {
     if (!user.assignedFeeders || user.assignedFeeders.length === 0) {
       return false;
     }
 
-    const isObjectId = mongoose.Types.ObjectId.isValid(feederIdentifier);
-    const query = isObjectId 
-      ? { _id: feederIdentifier } 
-      : { name: feederIdentifier };
+    // assignedFeeders may contain ObjectIds or strings
+    const assignedIds = user.assignedFeeders.map(f => (f?._id || f).toString());
 
-    const feeders = await Feeder.find({
-      _id: { $in: user.assignedFeeders },
-      ...query
-    });
+    const feeder = await Feeder.findOne(query);
+    if (!feeder) return false;
 
-    return feeders.length > 0;
+    // Check if the feeder's ID is in the assigned list
+    const isAssigned = assignedIds.includes(feeder._id.toString());
+    if (!isAssigned) return false;
+
+    // If admin has a companyId, verify feeder belongs to same company
+    if (user.companyId && feeder.companyId) {
+      if (user.companyId.toString() !== feeder.companyId.toString()) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
-  // Regular users and others don't have admin access
+  // Regular users and others don't have admin control access
   return false;
 };
 

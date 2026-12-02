@@ -2,9 +2,15 @@ import mongoose from "mongoose";
 import Company from "../models/Company.js";
 import User from "../models/UserModel.js";
 import Audit from "../models/Audit.js";
-import Country from "../models/Location/Country.js";
-import State from "../models/Location/State.js";
+import Feeder from "../models/Location/Feeder.js";
+import InjectionSubstation from "../models/Location/InjectionSubstation.js";
+import LGA from "../models/Location/LGA.js";
+import Ward from "../models/Location/Ward.js";
+import Report from "../models/Report.js";
+import PowerLog from "../models/PowerLog.js";
+import Notification from "../models/Notification.js";
 import sendEmail from "../utils/sendEmail.js";
+import cacheService, { buildTenantKey } from "./cacheService.js";
 import { validateCompanyData } from "../utils/companyValidation.js";
 import { normalizeCompanyStatus } from "../utils/companyLifecycle.js";
 import {
@@ -12,62 +18,6 @@ import {
     buildLifecycleStatus,
     validateGovernanceRoleBoundary
 } from "../utils/companyGovernanceValidation.js";
-
-/**
- * Validates country exists and coverage states belong to the selected country
- */
-export const validateCompanyCountryAndCoverage = async (companyData, existingCompany = null) => {
-    const rawCountry = companyData.country || companyData.countryId || companyData.headquarters?.country || existingCompany?.headquarters?.country;
-    const coverageStates = companyData.coverageStates !== undefined ? companyData.coverageStates : existingCompany?.coverageStates;
-
-    if (!rawCountry && (!coverageStates || coverageStates.length === 0)) {
-        return;
-    }
-
-    let countryDoc = null;
-    if (rawCountry) {
-        if (mongoose.Types.ObjectId.isValid(rawCountry)) {
-            countryDoc = await Country.findById(rawCountry);
-        } else {
-            const countryStr = String(rawCountry).trim();
-            countryDoc = await Country.findOne({
-                $or: [
-                    { name: { $regex: new RegExp(`^${countryStr}$`, "i") } },
-                    { code: countryStr.toUpperCase() }
-                ]
-            });
-        }
-
-        if (!countryDoc && rawCountry) {
-            throw new Error(`Selected country '${rawCountry}' does not exist.`);
-        }
-    }
-
-    if (coverageStates && Array.isArray(coverageStates) && coverageStates.length > 0) {
-        for (const stateItem of coverageStates) {
-            const stateStr = typeof stateItem === "string" ? stateItem.trim() : stateItem?.name || String(stateItem);
-            let stateDoc = null;
-            if (mongoose.Types.ObjectId.isValid(stateStr)) {
-                stateDoc = await State.findById(stateStr).populate("country");
-            } else {
-                const query = { name: { $regex: new RegExp(`^${stateStr}$`, "i") } };
-                if (countryDoc) query.country = countryDoc._id;
-                stateDoc = await State.findOne(query).populate("country");
-            }
-
-            if (!stateDoc) {
-                throw new Error(`Coverage state '${stateStr}' not found.`);
-            }
-
-            if (countryDoc && stateDoc.country) {
-                const stateCountryId = stateDoc.country._id ? stateDoc.country._id.toString() : stateDoc.country.toString();
-                if (stateCountryId !== countryDoc._id.toString()) {
-                    throw new Error(`Coverage state '${stateDoc.name}' does not belong to ${countryDoc.name}.`);
-                }
-            }
-        }
-    }
-};
 
 /**
  * Creates a new company
@@ -93,9 +43,6 @@ export const createCompany = async (companyData) => {
     if (!validation.valid) {
         throw new Error(`Company validation failed: ${validation.errors.join(", ")}`);
     }
-
-    // Validate country & coverage states
-    await validateCompanyCountryAndCoverage(normalizedPayload);
 
     // Check if company with same name, short name, or code already exists
     const existingCompany = await Company.findOne({
@@ -171,18 +118,10 @@ export const getAllCompanies = async (filters = {}) => {
  */
 export const updateCompany = async (companyId, updateData) => {
     // Validate update data
-    const validation = validateCompanyData(updateData, true);
+    const validation = validateCompanyData(updateData);
     if (!validation.valid) {
         throw new Error(`Company validation failed: ${validation.errors.join(", ")}`);
     }
-
-    const currentCompany = await Company.findById(companyId);
-    if (!currentCompany) {
-        throw new Error("Company not found");
-    }
-
-    // Validate country & coverage states
-    await validateCompanyCountryAndCoverage(updateData, currentCompany);
 
     // Check for duplicate name, short name, or code
     if (updateData.name || updateData.shortName || updateData.code) {
@@ -261,17 +200,80 @@ export const updateCompanyStatus = async (companyId, status, suspensionData = {}
  * @param {string} companyId - Company ID
  * @returns {Promise<Object>} - Deleted company document
  */
-export const deleteCompany = async (companyId) => {
+/**
+ * Counts all dependent records for a company before deletion/archival
+ * @param {string} companyId
+ * @returns {Promise<Object>}
+ */
+export const getCompanyDependencies = async (companyId) => {
+    const [superAdmins, admins, users, feeders, substations, lgas, wards, reports, powerLogs, notifications, audits] = await Promise.all([
+        User.countDocuments({ companyId, role: { $in: ["company-super-admin", "super-admin"] } }),
+        User.countDocuments({ companyId, role: { $in: ["admin", "regional-admin"] } }),
+        User.countDocuments({ companyId, role: "user" }),
+        Feeder.countDocuments({ companyId }),
+        InjectionSubstation.countDocuments({ companyId }),
+        LGA.countDocuments({ companyId }),
+        Ward.countDocuments({ companyId }),
+        Report.countDocuments({ companyId }),
+        PowerLog.countDocuments({ companyId }),
+        Notification.countDocuments({ companyId }),
+        Audit.countDocuments({ companyId })
+    ]);
+
+    const total = superAdmins + admins + users + feeders + substations + lgas + wards + reports + powerLogs + notifications + audits;
+    return {
+        superAdmins,
+        admins,
+        users,
+        feeders,
+        substations,
+        lgas,
+        wards,
+        reports,
+        powerLogs,
+        notifications,
+        audits,
+        total,
+        strategy: total > 0 ? "archive" : "permanent-delete"
+    };
+};
+
+/**
+ * Safely deletes or archives a company.
+ * If the company has any dependent users, infrastructure, or historical/audit records,
+ * it is archived to preserve operational history and auditability.
+ * Only companies with zero dependencies are permanently deleted.
+ * @param {string} companyId - Company ID
+ * @param {Object} [options]
+ * @returns {Promise<{action: string, company: Object, dependencies: Object}|null>}
+ */
+export const deleteCompany = async (companyId, options = {}) => {
     const company = await Company.findById(companyId);
-    
+
     if (!company) {
-        throw new Error("Company not found");
+        return null;
     }
 
-    // Check if company has any dependencies (future implementation)
-    // For now, we'll allow deletion but this should be enhanced in future sprints
+    const dependencies = await getCompanyDependencies(companyId);
 
-    return await Company.findByIdAndDelete(companyId);
+    if (dependencies.total > 0) {
+        if (company.status === "archived") {
+            return { action: "already-archived", company, dependencies };
+        }
+        company.status = "archived";
+        company.lifecycleState = "archived";
+        company.suspension = {
+            ...(company.suspension || {}),
+            reason: options.reason || "Archived by Platform Owner",
+            suspendedAt: company.suspension?.suspendedAt || new Date(),
+            suspendedBy: options.actorId || null
+        };
+        await company.save();
+        return { action: "archived", company, dependencies };
+    }
+
+    const deleted = await Company.findByIdAndDelete(companyId);
+    return { action: "deleted", company: deleted, dependencies };
 };
 
 /**
@@ -383,7 +385,8 @@ export const getCompaniesRegistry = async (options = {}) => {
     const companies = await Company.find(query)
         .sort(sort)
         .skip(skip)
-        .limit(limit);
+        .limit(limit)
+        .populate("coverageStates", "name");
 
     // Fetch all registry counts in one aggregation so cards stay consistent without N+1 queries.
     const data = [];
@@ -400,7 +403,7 @@ export const getCompaniesRegistry = async (options = {}) => {
         { $group: { _id: { companyId: "$companyId", role: "$role" }, count: { $sum: 1 } } }
     ]);
     const countByCompanyAndRole = new Map(userCounts.map((row) => [
-        `${row._id.companyId ? row._id.companyId.toString() : row._id.companyId}:${row._id.role}`,
+        `${row._id.companyId}:${row._id.role}`,
         row.count
     ]));
 
@@ -468,8 +471,8 @@ export const getCompanyDashboardStats = async () => {
     const suspendedCompanies = await Company.countDocuments({ status: "suspended" });
 
     // Total Users and Admins in the entire system (across all companies)
-    const totalUsers = await mongoose.model("User").countDocuments({ role: "user", companyId: { $ne: null } });
-    const totalAdmins = await mongoose.model("User").countDocuments({ role: { $in: ["admin", "super-admin", "company-super-admin", "regional-admin"] }, companyId: { $ne: null } });
+    const totalUsers = await mongoose.model("User").countDocuments({ role: "user" });
+    const totalAdmins = await mongoose.model("User").countDocuments({ role: { $in: ["admin", "super-admin", "company-super-admin", "regional-admin"] } });
 
     // Companies added this month
     const startOfMonth = new Date();
@@ -780,42 +783,71 @@ export const setCompanyLifecycleState = async (companyId, lifecycleState, perfor
     return updatedCompany;
 };
 
-export const updateCompanyBranding = async (companyId, brandingData, performedBy, reason = "Brand updated") => {
+export const updateCompanyBranding = async (companyId, brandingData, performedBy, reason = "Brand updated", performedByRole = "platform-owner") => {
     const company = await Company.findById(companyId);
     if (!company) {
         throw new Error("Company not found");
     }
 
+    const updateFields = {
+        "governance.lastChangedAt": new Date(),
+        "governance.lastChangedBy": performedBy,
+        "governance.lastChangedReason": reason
+    };
+
+    // Update individual branding fields using dotted paths to prevent ConflictingUpdateOperators in MongoDB
+    if (brandingData && typeof brandingData === "object") {
+        for (const [key, value] of Object.entries(brandingData)) {
+            if (key === "logo") continue;
+            updateFields[`branding.${key}`] = value;
+        }
+    }
+
+    // If logo is being updated or removed, synchronize all authoritative logo fields
+    if (brandingData?.logo !== undefined) {
+        updateFields.logo = brandingData.logo;
+        updateFields["branding.logo"] = brandingData.logo;
+        updateFields["settings.theme.logo"] = brandingData.logo;
+    }
+
     const updatedCompany = await Company.findByIdAndUpdate(
         companyId,
         {
-            $set: {
-                branding: {
-                    ...company.branding?.toObject?.() || company.branding,
-                    ...brandingData
-                },
-                "governance.lastChangedAt": new Date(),
-                "governance.lastChangedBy": performedBy,
-                "governance.lastChangedReason": reason
-            }
+            $set: updateFields
         },
-        { new: true, runValidators: true }
+        { returnDocument: 'after', runValidators: true }
     );
 
-    await Audit.createAudit({
-        actionType: "governance-brand-updated",
-        companyId: updatedCompany._id,
-        performedBy,
-        userRole: "platform-owner",
-        action: "Company Branding Updated",
-        description: `Platform Owner updated branding for ${updatedCompany.name}`,
-        resourceType: "company",
-        resourceId: updatedCompany._id,
-        resourceName: updatedCompany.name,
-        result: "success",
-        reason,
-        changes: { before: { branding: company.branding }, after: { branding: updatedCompany.branding } }
-    });
+    // Invalidate Redis caches for this company/tenant
+    try {
+        const companyScope = companyId ? companyId.toString() : "*";
+        await Promise.allSettled([
+            cacheService.del(buildTenantKey(companyScope, "company-metadata")),
+            cacheService.delByPattern(buildTenantKey(companyScope, "company*")),
+            cacheService.delByPattern(buildTenantKey(companyScope, "admin-stats*"))
+        ]);
+    } catch (cacheErr) {
+        console.warn("[Company Service] Redis cache invalidation warning:", cacheErr.message);
+    }
+
+    try {
+        await Audit.createAudit({
+            actionType: "governance-brand-updated",
+            companyId: updatedCompany._id,
+            performedBy,
+            userRole: performedByRole || "platform-owner",
+            action: "Company Branding Updated",
+            description: `${performedByRole === "platform-owner" ? "Platform Owner" : "Company Super Admin"} updated branding for ${updatedCompany.name}`,
+            resourceType: "company",
+            resourceId: updatedCompany._id,
+            resourceName: updatedCompany.name,
+            result: "success",
+            reason,
+            changes: { before: { branding: company.branding }, after: { branding: updatedCompany.branding } }
+        });
+    } catch (auditErr) {
+        console.warn("[Company Service] Audit logging warning:", auditErr.message);
+    }
 
     return updatedCompany;
 };

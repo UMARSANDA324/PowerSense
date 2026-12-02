@@ -64,6 +64,10 @@ const powerStatusSchema = new mongoose.Schema({
 
 powerStatusSchema.plugin(tenantScopedSchema);
 
+powerStatusSchema.index({ companyId: 1, feeder: 1 });
+powerStatusSchema.index({ updatedAt: -1 });
+powerStatusSchema.index({ companyId: 1, updatedAt: -1 });
+
 const PowerStatus = mongoose.model("PowerStatus", powerStatusSchema);
 
 export default PowerStatus;

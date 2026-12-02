@@ -83,11 +83,14 @@ export const updateCompany = async (id, updateData) => {
 
 /**
  * Update company logo
+ * Accepts a data URI string (base64) or null to remove the logo.
  */
 export const updateCompanyLogo = async (id, logo) => {
     try {
-        const response = await api.put(`/companies/${id}/logo`, { logo });
-        return response.data.data;
+        // Send both `logo` and `logoUrl` so both old and new backend endpoints accept the request
+        const response = await api.put(`/companies/${id}/logo`, { logo, logoUrl: logo });
+        // Response shape: { success, message, data: company }
+        return response.data?.data ?? response.data;
     } catch (error) {
         return handleApiError(error);
     }
@@ -133,6 +136,24 @@ export const provisionCompanySuperAdmin = async (companyId, payload) => {
     try {
         const response = await api.post(`/companies/${companyId}/provision-super-admin`, payload);
         return response.data.data;
+    } catch (error) {
+        return handleApiError(error);
+    }
+};
+
+export const fetchCompanyDependencies = async (id) => {
+    try {
+        const response = await api.get(`/companies/${id}/dependencies`);
+        return response.data.data;
+    } catch (error) {
+        return handleApiError(error);
+    }
+};
+
+export const deleteCompany = async (id, payload = {}) => {
+    try {
+        const response = await api.delete(`/companies/${id}`, { data: payload });
+        return response.data;
     } catch (error) {
         return handleApiError(error);
     }

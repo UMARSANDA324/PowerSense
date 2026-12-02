@@ -1,87 +1,103 @@
+import { lazy, Suspense } from "react";
 import { Routes, Route } from "react-router-dom";
 import Home from "../pages/Home.jsx";
-import Profile from "../pages/Profile.jsx";
-import NotificationSettings from "../pages/NotificationSettings.jsx";
-import AdminDashboard from "../pages/AdminDashboard.jsx";
-import Status from "../pages/Status.jsx";
-import AllStatus from "../pages/AllStatus.jsx";
-import ReportIssue from "../pages/ReportIssue.jsx";
-import Report from "../pages/Report.jsx";
-import Register from "../pages/Register.jsx";
-import Login from "../pages/Login.jsx";
-import ForgotPassword from "../pages/ForgotPassword.jsx";
-import Dashboard from "../pages/Dashboard.jsx";
-import AIDashboard from "../pages/AIDashboard.jsx";
-import AboutUs from "../pages/AboutUs.jsx";
-import SuperAdminDashboard from "../pages/SuperAdminDashboard.jsx";
-import PlatformOwnerPortal from "../pages/PlatformOwnerPortal.jsx";
 import { ProtectedRoute } from "../components/ProtectedRoute.jsx";
-import MapPage from "../pages/MapPage.jsx";
-import ReferralRedirect from "../pages/ReferralRedirect.jsx";
+
+// Route-level Code Splitting for Core Web Vitals (LCP & TBT Optimization)
+const Profile = lazy(() => import("../pages/Profile.jsx"));
+const NotificationSettings = lazy(() => import("../pages/NotificationSettings.jsx"));
+const AdminDashboard = lazy(() => import("../pages/AdminDashboard.jsx"));
+const Status = lazy(() => import("../pages/Status.jsx"));
+const AllStatus = lazy(() => import("../pages/AllStatus.jsx"));
+const PowerHistory = lazy(() => import("../pages/PowerHistory.jsx"));
+const ReportIssue = lazy(() => import("../pages/ReportIssue.jsx"));
+const Register = lazy(() => import("../pages/Register.jsx"));
+const Login = lazy(() => import("../pages/Login.jsx"));
+const ForgotPassword = lazy(() => import("../pages/ForgotPassword.jsx"));
+const Dashboard = lazy(() => import("../pages/Dashboard.jsx"));
+const AIDashboard = lazy(() => import("../pages/AIDashboard.jsx"));
+const AboutUs = lazy(() => import("../pages/AboutUs.jsx"));
+const SuperAdminDashboard = lazy(() => import("../pages/SuperAdminDashboard.jsx"));
+const PlatformOwnerPortal = lazy(() => import("../pages/PlatformOwnerPortal.jsx"));
+const ReferralRedirect = lazy(() => import("../pages/ReferralRedirect.jsx"));
+
+const RouteLoadingFallback = () => (
+  <div className="min-h-[50vh] flex items-center justify-center">
+    <div className="w-8 h-8 border-3 border-blue-600 border-t-transparent rounded-full animate-spin" />
+  </div>
+);
 
 const AppRoutes = () => (
-	<Routes>
-		{/* Public routes */}
-		<Route path="/" element={<Home />} />
-		<Route path="/about-us" element={<AboutUs />} />
-		<Route path="/login" element={<Login />} />
-		<Route path="/register" element={<Register />} />
-		<Route path="/forgot-password" element={<ForgotPassword />} />
-		<Route path="/all-status" element={<AllStatus />} />
-		<Route path="/status" element={<Status />} />
+  <Suspense fallback={<RouteLoadingFallback />}>
+    <Routes>
+      {/* Public routes */}
+      <Route path="/" element={<Home />} />
+      <Route path="/about-us" element={<AboutUs />} />
+      <Route path="/login" element={<Login />} />
+      <Route path="/register" element={<Register />} />
+      <Route path="/forgot-password" element={<ForgotPassword />} />
+      <Route path="/all-status" element={<AllStatus />} />
+      <Route path="/status" element={<PowerHistory />} />
+      <Route path="/history" element={<PowerHistory />} />
+      <Route path="/status/diagnostics" element={<Status />} />
 
-		{/* User protected routes */}
-		<Route path="/profile" element={
-			<ProtectedRoute>
-				<Profile />
-			</ProtectedRoute>
-		} />
-		<Route path="/notification-settings" element={
-			<ProtectedRoute>
-				<NotificationSettings />
-			</ProtectedRoute>
-		} />
-		<Route path="/report-issue" element={
-			<ProtectedRoute>
-				<ReportIssue />
-			</ProtectedRoute>
-		} />
-		<Route path="/dashboard" element={
-			<ProtectedRoute allowedRoles={["user", "admin", "super-admin", "company-super-admin", "regional-admin"]}>
-				<Dashboard />
-			</ProtectedRoute>
-		} />
+      {/* User protected routes */}
+      <Route path="/profile" element={
+        <ProtectedRoute>
+          <Profile />
+        </ProtectedRoute>
+      } />
+      <Route path="/notification-settings" element={
+        <ProtectedRoute>
+          <NotificationSettings />
+        </ProtectedRoute>
+      } />
+      <Route path="/report-issue" element={
+        <ProtectedRoute>
+          <ReportIssue />
+        </ProtectedRoute>
+      } />
+      <Route path="/dashboard" element={
+        <ProtectedRoute allowedRoles={["user", "admin", "super-admin", "company-super-admin", "regional-admin"]}>
+          <Dashboard />
+        </ProtectedRoute>
+      } />
 
-		{/* Admin protected routes */}
-		<Route path="/admin-dashboard" element={
-			<ProtectedRoute allowedRoles={["admin", "super-admin", "company-super-admin", "regional-admin"]}>
-				<AdminDashboard />
-			</ProtectedRoute>
-		} />
-		<Route path="/ai-dashboard" element={
-			<ProtectedRoute allowedRoles={["admin", "super-admin", "company-super-admin", "regional-admin"]}>
-				<AIDashboard />
-			</ProtectedRoute>
-		} />
+      {/* Admin protected routes */}
+      <Route path="/admin-dashboard" element={
+        <ProtectedRoute allowedRoles={["admin", "super-admin", "company-super-admin", "regional-admin"]}>
+          <AdminDashboard />
+        </ProtectedRoute>
+      } />
+      <Route path="/ai-dashboard" element={
+        <ProtectedRoute allowedRoles={["admin", "super-admin", "company-super-admin", "regional-admin"]}>
+          <AIDashboard />
+        </ProtectedRoute>
+      } />
 
-		{/* Super Admin protected routes */}
-		<Route path="/super-admin-dashboard" element={
-			<ProtectedRoute allowedRoles={["super-admin", "company-super-admin"]}>
-				<SuperAdminDashboard />
-			</ProtectedRoute>
-		} />
+      {/* Super Admin protected routes */}
+      <Route path="/super-admin-dashboard" element={
+        <ProtectedRoute allowedRoles={["super-admin", "company-super-admin"]}>
+          <SuperAdminDashboard />
+        </ProtectedRoute>
+      } />
 
-		{/* Platform Owner protected routes */}
-		<Route path="/platform-owner" element={
-			<ProtectedRoute allowedRoles={["platform-owner"]}>
-				<PlatformOwnerPortal />
-			</ProtectedRoute>
-		} />
+      {/* Platform Owner protected routes */}
+      <Route path="/platform-owner" element={
+        <ProtectedRoute allowedRoles={["platform-owner"]}>
+          <PlatformOwnerPortal />
+        </ProtectedRoute>
+      } />
+      <Route path="/platform-owner/:tab" element={
+        <ProtectedRoute allowedRoles={["platform-owner"]}>
+          <PlatformOwnerPortal />
+        </ProtectedRoute>
+      } />
 
-		{/* <Route path="/map" element={<MapPage />} /> Temporarily hidden for MVP */}
-		<Route path="/r/:referralCode" element={<ReferralRedirect />} />
-		<Route path="*" element={<Home />} />
-	</Routes>
+      <Route path="/r/:referralCode" element={<ReferralRedirect />} />
+      <Route path="*" element={<Home />} />
+    </Routes>
+  </Suspense>
 );
 
 export default AppRoutes;

@@ -52,6 +52,9 @@ const injectionSubstationSchema = new mongoose.Schema({
   }
 });
 
+injectionSubstationSchema.index({ companyId: 1, status: 1 });
+injectionSubstationSchema.index({ companyId: 1, status: 1, name: 1 });
+
 injectionSubstationSchema.plugin(tenantScopedSchema);
 
 export default mongoose.model("InjectionSubstation", injectionSubstationSchema);

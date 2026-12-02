@@ -1,8 +1,8 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-    Shield, Users, UserPlus, Globe, Activity, TrendingUp, AlertCircle,
-    Trash2, Edit, CheckCircle2, ChevronRight, Search, Loader2, RefreshCw,
+    Shield, Users, UserPlus, Globe, Activity, TrendingUp, AlertCircle, AlertTriangle,
+    Trash2, Edit, Edit3, CheckCircle2, ChevronRight, Search, Loader2, RefreshCw,
     MapPin, MessageSquare, HardHat, Settings, LogOut, ArrowUpRight,
     Send, Info, X, Plus, Eye, EyeOff, Building2, Upload
 } from "lucide-react";
@@ -11,9 +11,12 @@ import notificationService from "../services/notificationService";
 import { getCurrentUser } from "../services/authService";
 import CompanyMessagingModule from "../components/CompanyMessagingModule";
 import { getUnreadCount } from "../services/companyMessageService";
+import { useAdminStats, useInjectionSubstations } from "../hooks/queries/useAdminQueries";
+import { useUnreadCount } from "../hooks/queries/useMessageQueries";
 import GrowthAnalyticsView from "../components/GrowthAnalyticsView";
 import { updateCompanyLogo, fetchCompanyById } from "../services/companyService";
 import api from "../services/api";
+import { queryClient } from "../queryClient";
 
 const SuperAdminDashboard = () => {
     const navigate = useNavigate();
@@ -47,6 +50,40 @@ const SuperAdminDashboard = () => {
     // Independent search queries for Global Infrastructure cards
     const [stateSearchQuery, setStateSearchQuery] = useState("");
     const [msgUnreadCount, setMsgUnreadCount] = useState(0);
+
+    const isSuperAdminRole = currentUser && ["super-admin", "company-super-admin"].includes(currentUser.role);
+
+    // TanStack Query Hooks for resilient, tenant-isolated data fetching
+    const { data: qStats, refetch: refetchStats } = useAdminStats({
+        companyId: currentUser?.companyId,
+        role: currentUser?.role,
+        enabled: Boolean(isSuperAdminRole)
+    });
+
+    const { data: qSubstations, refetch: refetchSubstations } = useInjectionSubstations({
+        companyId: currentUser?.companyId,
+        role: currentUser?.role,
+        enabled: Boolean(isSuperAdminRole)
+    });
+
+    const { data: qUnreadCount } = useUnreadCount({
+        userId: currentUser?._id,
+        companyId: currentUser?.companyId,
+        enabled: Boolean(currentUser?._id)
+    });
+
+    // Synchronize query cache data into local state
+    useEffect(() => {
+        if (qStats) setStats(qStats);
+    }, [qStats]);
+
+    useEffect(() => {
+        if (Array.isArray(qSubstations)) setInjectionSubstations(qSubstations);
+    }, [qSubstations]);
+
+    useEffect(() => {
+        if (typeof qUnreadCount === "number") setMsgUnreadCount(qUnreadCount);
+    }, [qUnreadCount]);
     const [lgaSearchQuery, setLgaSearchQuery] = useState("");
     const [wardSearchQuery, setWardSearchQuery] = useState("");
     const [substationSearchQuery, setSubstationSearchQuery] = useState("");
@@ -103,9 +140,27 @@ const SuperAdminDashboard = () => {
     });
     const [userSearchQuery, setUserSearchQuery] = useState("");
 
+    // Admin Editing State
+    const [showEditAdminModal, setShowEditAdminModal] = useState(false);
+    const [editingAdmin, setEditingAdmin] = useState(null);
+    const [editAdminError, setEditAdminError] = useState("");
+    const [editAdminForm, setEditAdminForm] = useState({
+        fullName: "",
+        email: "",
+        phone: "",
+        state: "",
+        lga: "",
+        ward: "",
+        isActive: true
+    });
+
     // Feeder Editing State
     const [editingFeeder, setEditingFeeder] = useState(null);
     const [showEditFeederModal, setShowEditFeederModal] = useState(false);
+
+    // LGA Editing State
+    const [editingLGA, setEditingLGA] = useState(null);
+    const [showEditLGAModal, setShowEditLGAModal] = useState(false);
 
     useEffect(() => {
         fetchSuperData();
@@ -117,12 +172,12 @@ const SuperAdminDashboard = () => {
         if (!silent) setIsLoading(true);
         try {
             const results = await Promise.allSettled([
-                adminService.getStats(),
+                refetchStats ? refetchStats().then(r => r.data || stats) : adminService.getStats(),
                 adminService.getUsers(),
                 adminService.getLocations(),
                 adminService.getAllAdmins(),
                 adminService.getAllFeeders(),
-                adminService.getInjectionSubstations()
+                refetchSubstations ? refetchSubstations().then(r => r.data || injectionSubstations) : adminService.getInjectionSubstations()
             ]);
             const [statsRes, usersRes, locationsRes, adminsRes, feedersRes, substationsRes] = results;
             if (statsRes.status === "fulfilled") setStats(statsRes.value);
@@ -216,6 +271,51 @@ const SuperAdminDashboard = () => {
         }
     };
 
+    const handleOpenEditAdmin = (admin) => {
+        setEditingAdmin(admin);
+        setEditAdminError("");
+        setEditAdminForm({
+            fullName: admin.fullName || "",
+            email: admin.email || "",
+            phone: admin.phone || "",
+            state: admin.state || "",
+            lga: admin.lga || "",
+            ward: admin.ward || "",
+            isActive: admin.isActive !== false
+        });
+        setShowEditAdminModal(true);
+    };
+
+    const handleSaveAdminEdit = async (e) => {
+        e.preventDefault();
+        if (!editingAdmin) return;
+        setEditAdminError("");
+        setActionLoading(true);
+        try {
+            const payload = {
+                fullName: editAdminForm.fullName.trim(),
+                email: editAdminForm.email.toLowerCase().trim(),
+                phone: editAdminForm.phone.trim(),
+                state: editAdminForm.state,
+                lga: editAdminForm.lga,
+                ward: editAdminForm.ward,
+                isActive: editAdminForm.isActive
+            };
+            await adminService.updateUser(editingAdmin._id, payload);
+            setMessage({ text: `Administrator ${payload.fullName} updated successfully`, type: "success" });
+            setShowEditAdminModal(false);
+            setEditingAdmin(null);
+            queryClient.invalidateQueries({ queryKey: ["adminStats"] });
+            fetchSuperData(true);
+        } catch (err) {
+            const errMsg = err?.response?.data?.message || err.message || "Failed to update administrator";
+            setEditAdminError(errMsg);
+            setMessage({ text: "Failed to update administrator: " + errMsg, type: "error" });
+        } finally {
+            setActionLoading(false);
+        }
+    };
+
     const handleAssignFeeders = async () => {
         if (!selectedAdmin) return;
         setActionLoading(true);
@@ -290,6 +390,29 @@ const SuperAdminDashboard = () => {
             fetchSuperData(true);
         } catch (err) {
             setMessage({ text: err.response?.data?.message || `Failed to remove ${type}`, type: "error" });
+        } finally {
+            setActionLoading(false);
+        }
+    };
+
+    const handleEditLGA = (lga) => {
+        setEditingLGA(lga);
+        setLocFormData({ name: lga.name, stateId: lga.state?._id || "", lgaId: "", wardId: "", wardIds: [] });
+        setShowEditLGAModal(true);
+    };
+
+    const handleUpdateLGA = async (e) => {
+        e.preventDefault();
+        if (!editingLGA) return;
+        setActionLoading(true);
+        try {
+            await adminService.updateLGA(editingLGA._id, { name: locFormData.name });
+            setMessage({ text: `LGA "${locFormData.name}" updated successfully`, type: "success" });
+            setShowEditLGAModal(false);
+            setEditingLGA(null);
+            fetchSuperData(true);
+        } catch (err) {
+            setMessage({ text: err.response?.data?.message || "Failed to update LGA", type: "error" });
         } finally {
             setActionLoading(false);
         }
@@ -545,7 +668,7 @@ const SuperAdminDashboard = () => {
                                         { label: "Active Admins", value: filterAdmins.length, icon: <Shield />, color: "bg-blue-600" },
                                         { label: "Platform Growth", value: "+12%", icon: <TrendingUp />, color: "bg-indigo-600" },
                                         { label: "Live Locations", value: locations.feeders.length, icon: <Globe />, color: "bg-purple-600" },
-                                        { label: "Incidents", value: stats?.pendingReports || 0, icon: <AlertCircle />, color: "bg-orange-600" }
+                                        { label: "Incidents", value: stats?.unresolvedReports ?? stats?.pendingReports ?? 0, icon: <AlertCircle />, color: "bg-orange-600" }
                                     ].map((card, i) => (
                                         <div key={i} className="bg-white p-8 rounded-[2.5rem] border border-gray-100 shadow-sm hover:shadow-xl hover:translate-y-[-4px] transition-all group">
                                             <div className={`w-14 h-14 ${card.color} text-white rounded-[1.2rem] flex items-center justify-center mb-6 shadow-lg shadow-gray-100 group-hover:scale-110 transition-transform`}>
@@ -865,19 +988,30 @@ const SuperAdminDashboard = () => {
                                                             </select>
                                                         </td>
                                                         <td className="p-8 text-right">
-                                                            {adm.role !== "super-admin" && adm._id !== currentUser?._id && (
+                                                            <div className="flex items-center justify-end gap-2">
                                                                 <button
-                                                                    onClick={() => handleDeleteUser(adm._id, adm.fullName)}
-                                                                    className="p-4 bg-red-50 text-red-600 rounded-2xl hover:bg-red-600 hover:text-white transition-all shadow-sm shadow-red-50"
+                                                                    type="button"
+                                                                    onClick={() => handleOpenEditAdmin(adm)}
+                                                                    title={`Edit ${adm.fullName}`}
+                                                                    className="p-3 bg-gray-100 text-gray-700 rounded-2xl hover:bg-black hover:text-white transition-all shadow-sm flex items-center justify-center cursor-pointer"
                                                                 >
-                                                                    <Trash2 size={20} />
+                                                                    <Edit3 size={18} />
                                                                 </button>
-                                                            )}
-                                                            {adm.role === 'super-admin' && (
-                                                                <div className="p-4 inline-block bg-blue-50 text-blue-400 rounded-2xl opacity-40">
-                                                                    <Shield size={20} />
-                                                                </div>
-                                                            )}
+                                                                {adm.role !== "super-admin" && adm._id !== currentUser?._id && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleDeleteUser(adm._id, adm.fullName)}
+                                                                        className="p-3 bg-red-50 text-red-600 rounded-2xl hover:bg-red-600 hover:text-white transition-all shadow-sm shadow-red-50 flex items-center justify-center cursor-pointer"
+                                                                    >
+                                                                        <Trash2 size={18} />
+                                                                    </button>
+                                                                )}
+                                                                {adm.role === 'super-admin' && (
+                                                                    <div className="p-3 inline-block bg-blue-50 text-blue-400 rounded-2xl opacity-40">
+                                                                        <Shield size={18} />
+                                                                    </div>
+                                                                )}
+                                                            </div>
                                                         </td>
                                                     </tr>
                                                 ))}
@@ -1016,6 +1150,157 @@ const SuperAdminDashboard = () => {
                                             {actionLoading ? <Loader2 className="animate-spin" /> : <><Shield size={18} /> Promote to Admin</>}
                                         </button>
                                     </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Edit Administrator Modal */}
+                        {showEditAdminModal && editingAdmin && (
+                            <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+                                <div className="bg-white rounded-[3rem] p-8 lg:p-12 max-w-xl w-full max-h-[90vh] overflow-y-auto shadow-2xl">
+                                    <div className="flex items-center justify-between mb-8">
+                                        <div className="flex items-center gap-4">
+                                            <div className="p-3 bg-blue-50 text-blue-600 rounded-2xl">
+                                                <Edit3 size={24} />
+                                            </div>
+                                            <div>
+                                                <h2 className="text-2xl font-black text-gray-900 tracking-tight">Edit Administrator</h2>
+                                                <p className="text-gray-500 font-medium text-xs mt-0.5">Update profile information for {editingAdmin.fullName}</p>
+                                            </div>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setShowEditAdminModal(false);
+                                                setEditingAdmin(null);
+                                            }}
+                                            className="p-3 bg-gray-100 text-gray-400 rounded-2xl hover:bg-gray-200 transition-colors"
+                                        >
+                                            <X size={20} />
+                                        </button>
+                                    </div>
+
+                                    <form onSubmit={handleSaveAdminEdit} className="space-y-5">
+                                        {editAdminError && (
+                                            <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
+                                                {editAdminError}
+                                            </div>
+                                        )}
+                                        <div>
+                                            <label className="block text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] mb-2 ml-1">Full Name</label>
+                                            <input
+                                                type="text"
+                                                required
+                                                className="w-full p-4 bg-gray-50 border border-gray-100 rounded-2xl outline-none focus:ring-2 focus:ring-blue-500 font-bold text-sm"
+                                                value={editAdminForm.fullName}
+                                                onChange={(e) => setEditAdminForm({ ...editAdminForm, fullName: e.target.value })}
+                                                placeholder="Administrator full name"
+                                            />
+                                        </div>
+
+                                        <div>
+                                            <label className="block text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] mb-2 ml-1">Email Address</label>
+                                            <input
+                                                type="email"
+                                                required
+                                                className="w-full p-4 bg-gray-50 border border-gray-100 rounded-2xl outline-none focus:ring-2 focus:ring-blue-500 font-bold text-sm"
+                                                value={editAdminForm.email}
+                                                onChange={(e) => setEditAdminForm({ ...editAdminForm, email: e.target.value })}
+                                                placeholder="admin@utility.com"
+                                            />
+                                        </div>
+
+                                        <div>
+                                            <label className="block text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] mb-2 ml-1">Phone Number</label>
+                                            <input
+                                                type="tel"
+                                                className="w-full p-4 bg-gray-50 border border-gray-100 rounded-2xl outline-none focus:ring-2 focus:ring-blue-500 font-bold text-sm"
+                                                value={editAdminForm.phone}
+                                                onChange={(e) => setEditAdminForm({ ...editAdminForm, phone: e.target.value })}
+                                                placeholder="+234..."
+                                            />
+                                        </div>
+
+                                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                            <div>
+                                                <label className="block text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] mb-2 ml-1">State</label>
+                                                <select
+                                                    className="w-full p-3.5 bg-gray-50 border border-gray-100 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 font-bold text-xs"
+                                                    value={editAdminForm.state}
+                                                    onChange={(e) => setEditAdminForm({ ...editAdminForm, state: e.target.value, lga: "", ward: "" })}
+                                                >
+                                                    <option value="">Select State</option>
+                                                    {locations.states.map(s => <option key={s._id} value={s.name}>{s.name}</option>)}
+                                                </select>
+                                            </div>
+
+                                            <div>
+                                                <label className="block text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] mb-2 ml-1">LGA</label>
+                                                <select
+                                                    className="w-full p-3.5 bg-gray-50 border border-gray-100 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 font-bold text-xs"
+                                                    value={editAdminForm.lga}
+                                                    onChange={(e) => setEditAdminForm({ ...editAdminForm, lga: e.target.value, ward: "" })}
+                                                    disabled={!editAdminForm.state}
+                                                >
+                                                    <option value="">Select LGA</option>
+                                                    {locations.lgas.filter(l => l.state?.name === editAdminForm.state).map(l => (
+                                                        <option key={l._id} value={l.name}>{l.name}</option>
+                                                    ))}
+                                                </select>
+                                            </div>
+
+                                            <div>
+                                                <label className="block text-[10px] font-black text-gray-400 uppercase tracking-[0.2em] mb-2 ml-1">Ward</label>
+                                                <select
+                                                    className="w-full p-3.5 bg-gray-50 border border-gray-100 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 font-bold text-xs"
+                                                    value={editAdminForm.ward}
+                                                    onChange={(e) => setEditAdminForm({ ...editAdminForm, ward: e.target.value })}
+                                                    disabled={!editAdminForm.lga}
+                                                >
+                                                    <option value="">Select Ward</option>
+                                                    {locations.wards.filter(w => w.lga?.name === editAdminForm.lga).map(w => (
+                                                        <option key={w._id} value={w.name}>{w.name}</option>
+                                                    ))}
+                                                </select>
+                                            </div>
+                                        </div>
+
+                                        <div className="flex items-center justify-between p-4 bg-gray-50 rounded-2xl border border-gray-100">
+                                            <div>
+                                                <p className="text-xs font-black text-gray-900">Account Status</p>
+                                                <p className="text-[10px] text-gray-500 font-medium">Inactive administrators cannot log into the control center</p>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => setEditAdminForm({ ...editAdminForm, isActive: !editAdminForm.isActive })}
+                                                className={`px-4 py-2 rounded-xl text-xs font-black transition-all ${
+                                                    editAdminForm.isActive ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"
+                                                }`}
+                                            >
+                                                {editAdminForm.isActive ? "ACTIVE" : "INACTIVE"}
+                                            </button>
+                                        </div>
+
+                                        <div className="flex gap-3 pt-4">
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setShowEditAdminModal(false);
+                                                    setEditingAdmin(null);
+                                                }}
+                                                className="flex-1 py-4 bg-gray-100 text-gray-700 rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-gray-200 transition-all cursor-pointer"
+                                            >
+                                                Cancel
+                                            </button>
+                                            <button
+                                                type="submit"
+                                                disabled={actionLoading}
+                                                className="flex-1 py-4 bg-black text-white rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-gray-900 active:scale-[0.98] transition-all flex items-center justify-center gap-2 shadow-lg disabled:opacity-50 cursor-pointer"
+                                            >
+                                                {actionLoading ? <Loader2 size={16} className="animate-spin" /> : "Save Changes"}
+                                            </button>
+                                        </div>
+                                    </form>
                                 </div>
                             </div>
                         )}
@@ -1439,12 +1724,22 @@ const SuperAdminDashboard = () => {
                                                                             <p className="text-sm font-bold text-gray-700 truncate">{l.name}</p>
                                                                             <p className="text-[8px] font-black text-blue-400 uppercase tracking-tighter">{l.state?.name || 'Unknown'}</p>
                                                                         </div>
-                                                                        <button 
-                                                                            onClick={() => handleDeleteLocation("lga", l._id, l.name)}
-                                                                            className="p-2 text-red-400 hover:bg-red-50 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity"
-                                                                        >
-                                                                            <Trash2 size={14} />
-                                                                        </button>
+                                                                        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                                                                            <button
+                                                                                onClick={() => handleEditLGA(l)}
+                                                                                className="p-2 text-blue-400 hover:bg-blue-50 rounded-lg"
+                                                                                title="Edit LGA"
+                                                                            >
+                                                                                <Edit size={14} />
+                                                                            </button>
+                                                                            <button
+                                                                                onClick={() => handleDeleteLocation("lga", l._id, l.name)}
+                                                                                className="p-2 text-red-400 hover:bg-red-50 rounded-lg"
+                                                                                title="Delete LGA"
+                                                                            >
+                                                                                <Trash2 size={14} />
+                                                                            </button>
+                                                                        </div>
                                                                     </div>
                                                                 ));
                                                             })()}
@@ -2558,36 +2853,101 @@ const SuperAdminDashboard = () => {
 
 const CompanyLogoManager = ({ currentUser, onLogoUpdated }) => {
     const [company, setCompany] = useState(currentUser?.company || null);
+    const [resolvedId, setResolvedId] = useState(
+        currentUser?.companyId || currentUser?.company?._id || (typeof currentUser?.company === "string" ? currentUser.company : null)
+    );
     const [saving, setSaving] = useState(false);
     const [message, setMessage] = useState("");
+    const [error, setError] = useState("");
 
     useEffect(() => {
-        if (currentUser?.companyId) {
-            api.get(`/companies/${currentUser.companyId}`)
-                .then(res => setCompany(res.data?.data || res.data))
-                .catch(() => {});
-        }
-    }, [currentUser]);
+        const fetchCompanyDetails = async () => {
+            let targetId = resolvedId || currentUser?.companyId || currentUser?.company?._id || (typeof currentUser?.company === "string" ? currentUser.company : null);
+            
+            if (!targetId) {
+                try {
+                    const profileRes = await api.get("/auth/profile");
+                    const profileData = profileRes.data;
+                    if (profileData) {
+                        targetId = profileData.companyId || profileData.company?._id;
+                        setResolvedId(targetId);
+                        if (profileData.company) {
+                            setCompany(profileData.company);
+                        }
+                        const cachedUser = JSON.parse(localStorage.getItem("user") || "{}");
+                        localStorage.setItem("user", JSON.stringify({ ...cachedUser, ...profileData }));
+                    }
+                } catch (err) {
+                    console.warn("[CompanyLogoManager] Failed to fetch profile:", err);
+                }
+            }
+
+            if (targetId && (!company?.name || !company?.code)) {
+                try {
+                    const res = await api.get(`/companies/${targetId}`);
+                    setCompany(res.data?.data || res.data);
+                } catch (_) {}
+            }
+        };
+
+        fetchCompanyDetails();
+    }, [currentUser, resolvedId]);
+
+    const resolveCompanyId = () => {
+        return company?._id
+            || resolvedId
+            || currentUser?.companyId
+            || currentUser?.company?._id
+            || (typeof currentUser?.company === "string" ? currentUser.company : null)
+            || "my-company";
+    };
 
     const handleLogoUpload = (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
+        // Reset input value so re-selecting the same file triggers onChange
+        e.target.value = "";
+
         if (file.size > 2 * 1024 * 1024) {
-            alert("Company logo file must be under 2MB.");
+            setError("Company logo file must be under 2MB.");
             return;
         }
         const reader = new FileReader();
+        reader.onerror = () => {
+            setError("Failed to read image file.");
+            setSaving(false);
+        };
         reader.onloadend = async () => {
             const logoDataUrl = reader.result;
+            const companyId = resolveCompanyId();
+            if (!companyId) {
+                setError("Cannot determine company ID. Please refresh and try again.");
+                return;
+            }
             setSaving(true);
             setMessage("");
+            setError("");
             try {
-                const res = await updateCompanyLogo(company._id || currentUser.companyId, logoDataUrl);
-                setCompany(res);
-                if (onLogoUpdated) onLogoUpdated(res);
+                const updatedCompany = await updateCompanyLogo(companyId, logoDataUrl);
+                setCompany(prev => ({ ...(prev || {}), ...updatedCompany }));
+                if (updatedCompany?._id) setResolvedId(updatedCompany._id);
+                if (onLogoUpdated) onLogoUpdated(updatedCompany);
+                
+                try {
+                    const cachedUser = JSON.parse(localStorage.getItem("user") || "{}");
+                    cachedUser.company = { ...(cachedUser.company || {}), ...(updatedCompany || {}), logo: updatedCompany.logo || logoDataUrl };
+                    localStorage.setItem("user", JSON.stringify(cachedUser));
+                } catch (_) {}
+
+                // Global event and TanStack Query invalidation so Home, Report, and Me sync immediately
+                window.dispatchEvent(new CustomEvent("company-logo-updated", { detail: { logo: updatedCompany.logo || logoDataUrl, company: updatedCompany } }));
+                queryClient.invalidateQueries({ queryKey: ["company"] });
+                queryClient.invalidateQueries({ queryKey: ["provider"] });
+                queryClient.invalidateQueries({ queryKey: ["user"] });
+
                 setMessage("Company logo updated successfully!");
             } catch (err) {
-                alert("Failed to update logo: " + (err.message || err));
+                setError("Failed to update logo: " + (err?.response?.data?.message || err?.message || String(err)));
             } finally {
                 setSaving(false);
             }
@@ -2597,14 +2957,36 @@ const CompanyLogoManager = ({ currentUser, onLogoUpdated }) => {
 
     const handleRemoveLogo = async () => {
         if (!window.confirm("Are you sure you want to remove your company logo?")) return;
+        const companyId = resolveCompanyId();
+        if (!companyId) {
+            setError("Cannot determine company ID. Please refresh and try again.");
+            return;
+        }
         setSaving(true);
+        setMessage("");
+        setError("");
         try {
-            const res = await updateCompanyLogo(company._id || currentUser.companyId, null);
-            setCompany(res);
-            if (onLogoUpdated) onLogoUpdated(res);
+            const updatedCompany = await updateCompanyLogo(companyId, null);
+            setCompany(prev => ({ ...(prev || {}), ...updatedCompany, logo: null }));
+            if (onLogoUpdated) onLogoUpdated(updatedCompany);
+            
+            try {
+                const cachedUser = JSON.parse(localStorage.getItem("user") || "{}");
+                if (cachedUser.company) {
+                    cachedUser.company.logo = null;
+                }
+                localStorage.setItem("user", JSON.stringify(cachedUser));
+            } catch (_) {}
+
+            // Global event and TanStack Query invalidation so Home, Report, and Me sync immediately
+            window.dispatchEvent(new CustomEvent("company-logo-updated", { detail: { logo: null, company: updatedCompany } }));
+            queryClient.invalidateQueries({ queryKey: ["company"] });
+            queryClient.invalidateQueries({ queryKey: ["provider"] });
+            queryClient.invalidateQueries({ queryKey: ["user"] });
+
             setMessage("Company logo removed.");
         } catch (err) {
-            alert("Failed to remove logo: " + err.message);
+            setError("Failed to remove logo: " + (err?.response?.data?.message || err?.message || String(err)));
         } finally {
             setSaving(false);
         }
@@ -2627,12 +3009,22 @@ const CompanyLogoManager = ({ currentUser, onLogoUpdated }) => {
                     <CheckCircle2 size={16} /> {message}
                 </div>
             )}
+            {error && (
+                <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-2">
+                    <AlertTriangle size={16} /> {error}
+                </div>
+            )}
 
             <div className="p-6 bg-gray-50 rounded-2xl border border-gray-100 flex flex-col sm:flex-row items-center justify-between gap-6">
                 <div className="flex items-center gap-4">
-                    <div className="w-20 h-20 rounded-2xl bg-white border border-gray-200 shadow-inner flex items-center justify-center overflow-hidden p-2">
+                    <div className="w-20 h-20 rounded-2xl bg-white border border-gray-200 shadow-inner flex items-center justify-center overflow-hidden p-2 relative">
+                        {saving && (
+                            <div className="absolute inset-0 flex items-center justify-center bg-white/70 z-10">
+                                <Loader2 size={20} className="animate-spin text-indigo-600" />
+                            </div>
+                        )}
                         {company?.logo ? (
-                            <img src={company.logo} alt={company.name} className="w-full h-full object-contain" />
+                            <img src={company.logo} alt={company?.name || "Company Logo"} className="w-full h-full object-contain" />
                         ) : (
                             <div className="flex flex-col items-center justify-center text-gray-400">
                                 <Building2 size={28} />
@@ -2647,13 +3039,23 @@ const CompanyLogoManager = ({ currentUser, onLogoUpdated }) => {
                     </div>
                 </div>
 
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
                     <label className={`px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black uppercase tracking-wider cursor-pointer shadow-md transition-all flex items-center gap-2 ${saving ? "opacity-50 pointer-events-none" : ""}`}>
                         <Upload size={14} /> {company?.logo ? "Replace Logo" : "Upload Logo"}
-                        <input type="file" accept="image/png, image/jpeg, image/webp" onChange={handleLogoUpload} className="hidden" />
+                        <input
+                            type="file"
+                            accept="image/png, image/jpeg, image/jpg, image/webp, image/svg+xml"
+                            onChange={handleLogoUpload}
+                            className="hidden"
+                        />
                     </label>
                     {company?.logo && (
-                        <button onClick={handleRemoveLogo} disabled={saving} className="px-4 py-2.5 rounded-xl bg-gray-200 hover:bg-red-100 hover:text-red-600 text-gray-700 text-xs font-black uppercase tracking-wider transition-all">
+                        <button
+                            type="button"
+                            onClick={handleRemoveLogo}
+                            disabled={saving}
+                            className="px-4 py-2.5 rounded-xl bg-gray-200 hover:bg-red-100 hover:text-red-600 text-gray-700 text-xs font-black uppercase tracking-wider transition-all disabled:opacity-50"
+                        >
                             Remove
                         </button>
                     )}

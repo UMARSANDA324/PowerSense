@@ -44,6 +44,13 @@ const adminService = {
     return response.data;
   },
 
+  getAllPlatformAdmins: async (companyId = "") => {
+    const query = new URLSearchParams({ includeSuperAdmins: "true" });
+    if (companyId) query.set("companyId", companyId);
+    const response = await api.get(`admin/admins?${query.toString()}`);
+    return response.data;
+  },
+
   getAllFeeders: async () => {
     const response = await api.get("admin/all-feeders");
     return response.data;
@@ -92,6 +99,11 @@ const adminService = {
 
   createLGA: async (lgaData) => {
     const response = await api.post("location/lga", lgaData);
+    return response.data;
+  },
+
+  updateLGA: async (id, lgaData) => {
+    const response = await api.put(`location/lga/${id}`, lgaData);
     return response.data;
   },
 

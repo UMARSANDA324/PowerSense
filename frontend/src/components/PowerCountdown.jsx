@@ -84,8 +84,8 @@ const PowerCountdownInner = ({
   estimatedRestoreTime,
   onExpire
 }) => {
-  const mode = getMode({ status, expectedOutageTime, expectedRestoreTime, maintenanceEnd });
-  const targetTime = getTargetTime({ mode, expectedOutageTime, expectedRestoreTime, maintenanceEnd });
+  const mode = getMode({ status, expectedOutageTime, expectedRestoreTime, maintenanceEnd, nextScheduledOutage });
+  const targetTime = getTargetTime({ mode, expectedOutageTime, expectedRestoreTime, maintenanceEnd, nextScheduledOutage, estimatedRestoreTime });
   
   // Memoize the onExpire callback to prevent hook re-execution
   const memoizedOnExpire = useCallback(onExpire ?? NOOP, [onExpire]);
@@ -95,7 +95,19 @@ const PowerCountdownInner = ({
   const statusLabel = mode === "available" ? "ON" : mode === "outage" ? "OFF" : mode === "maintenance" ? "MAINTENANCE" : "ON";
 
   const formattedTarget = targetTime ? targetTime.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "TBD";
-  const updatedByName = updatedBy?.fullName || updatedBy || "Grid operations";
+  const resolveUpdatedByName = (actor) => {
+    if (!actor) return "Unknown operator";
+    if (typeof actor === "object" && actor.fullName) return actor.fullName;
+    if (typeof actor === "string") {
+      const trimmed = actor.trim();
+      if (!trimmed || /^[0-9a-fA-F]{24}$/.test(trimmed) || trimmed.toLowerCase() === "grid operations") {
+        return "Unknown operator";
+      }
+      return trimmed;
+    }
+    return "Unknown operator";
+  };
+  const updatedByName = resolveUpdatedByName(updatedBy);
 
   return (
     <div className="bg-white border border-slate-100 rounded-[2rem] p-6 shadow-md transition-all animate-in fade-in duration-300 delay-100">
@@ -149,7 +161,7 @@ const PowerCountdownInner = ({
           </div>
           <div className="rounded-3xl border border-slate-100 bg-slate-50 p-5">
             <p className="text-xs uppercase tracking-widest text-slate-500">Reason</p>
-            <p className="mt-3 text-sm font-semibold text-slate-900">{reason || "No reason provided"}</p>
+            <p className="mt-3 text-sm font-semibold text-slate-900">{reason || "No reason provided."}</p>
           </div>
           <div className="rounded-3xl border border-slate-100 bg-slate-50 p-5">
             <p className="text-xs uppercase tracking-widest text-slate-500">Updated By</p>

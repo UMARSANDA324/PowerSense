@@ -21,15 +21,16 @@ const AIChatAssistant = () => {
 
     const fetchUserContext = async () => {
       try {
-        const [statusRes, reportsRes, predRes] = await Promise.all([
+        const [statusRes, reportsRes, predRes] = await Promise.allSettled([
           api.get("/power/all-status"),
-          api.get("/reports/dev-list/all"),
+          api.get("/reports/my"),
           api.get("/predictions")
         ]);
 
-        const statuses = statusRes.data || [];
-        const reports = (reportsRes.data && reportsRes.data.reports) || [];
-        const predictions = (predRes.data && predRes.data.items) || [];
+        const statuses = statusRes.status === "fulfilled" ? (statusRes.value.data || []) : [];
+        const rawReports = reportsRes.status === "fulfilled" ? reportsRes.value.data : [];
+        const reports = Array.isArray(rawReports) ? rawReports : (rawReports?.reports || []);
+        const predictions = predRes.status === "fulfilled" ? (predRes.value.data?.items || []) : [];
 
         // Compute user specific context
         const userFeederName = user.feeder || '';

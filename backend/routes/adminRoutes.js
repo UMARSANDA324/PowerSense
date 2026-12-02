@@ -1,3 +1,4 @@
+import cacheService, { buildTenantKey, invalidateTenantPowerAndAdminCaches } from "../services/cacheService.js";
 
 import express from "express";
 import mongoose from "mongoose";
@@ -24,6 +25,7 @@ import Feeder from "../models/Location/Feeder.js";
 import { notifyArea } from "../utils/notificationHelper.js";
 import PowerLog from "../models/PowerLog.js";
 import Reminder from "../models/Reminder.js";
+import { clearAnalyticsCache } from "../services/aiService.js";
 
 const router = express.Router();
 
@@ -81,7 +83,15 @@ router.post("/power-status", authorizeEnhanced("super-admin", "admin", "company-
     const parsedRestoreTime = parseDate(expectedRestoreTime || estimatedNextOutage);
     const parsedMaintenanceStart = parseDate(maintenanceStart);
     const parsedMaintenanceEnd = parseDate(maintenanceEnd);
-    const scheduleReason = reason || maintenanceReason || "Scheduled maintenance";
+    const scheduleReason = reason || maintenanceReason || "";
+
+    // Server-side reason validation — required for all power operations
+    if (!scheduleReason.trim()) {
+        return res.status(400).json({ success: false, message: "A reason is required for this power operation." });
+    }
+    if (scheduleReason.trim().length > 500) {
+        return res.status(400).json({ success: false, message: "Reason must not exceed 500 characters." });
+    }
 
     if ((finalStatus === "off" || finalStatus === "maintenance") && !parsedRestoreTime) {
         return res.status(400).json({ message: "Expected restoration or completion time is required for outages and maintenance." });
@@ -102,7 +112,7 @@ router.post("/power-status", authorizeEnhanced("super-admin", "admin", "company-
         for (const id of targetFeederIds) {
             const isAuthorized = await hasFeederAccess(req.user, id);
             if (!isAuthorized) {
-                results.push({ feederId: id, success: false, message: "Not authorized" });
+                results.push({ feederId: id, success: false, message: "Not authorized to modify this feeder" });
                 continue;
             }
 
@@ -112,12 +122,31 @@ router.post("/power-status", authorizeEnhanced("super-admin", "admin", "company-
                 continue;
             }
 
+            // Security: Enforce tenant isolation between Admin and Feeder
+            if (req.user.role !== "platform-owner" && req.user.companyId && feeder.companyId) {
+                if (req.user.companyId.toString() !== feeder.companyId.toString()) {
+                    results.push({ feederId: id, success: false, message: "Access denied: feeder belongs to another company" });
+                    continue;
+                }
+            }
+
+            // Resolve companyId for PowerStatus document:
+            // Priority: authenticated user's companyId -> feeder's companyId -> runtime context
+            const resolvedCompanyId = req.user.companyId || feeder.companyId || req.runtimeContext?.companyId;
+            if (!resolvedCompanyId) {
+                results.push({ feederId: id, success: false, message: "Cannot determine company context for feeder" });
+                continue;
+            }
+
+            // --- 1. PRIMARY OPERATION: Persist PowerStatus ---
             let statusDoc = await PowerStatus.findOne({ feeder: id });
+            const previousStatus = statusDoc ? statusDoc.status : null;
             if (!statusDoc) {
                 statusDoc = new PowerStatus({
                     status: finalStatus,
                     isActive,
                     feeder: id,
+                    companyId: resolvedCompanyId,
                     updatedBy: req.user._id,
                     reason: scheduleReason,
                     expectedOutageTime: parsedOutageTime,
@@ -130,6 +159,7 @@ router.post("/power-status", authorizeEnhanced("super-admin", "admin", "company-
             } else {
                 statusDoc.status = finalStatus;
                 statusDoc.isActive = isActive;
+                statusDoc.companyId = resolvedCompanyId || statusDoc.companyId || feeder.companyId;
                 statusDoc.reason = scheduleReason;
                 statusDoc.expectedOutageTime = parsedOutageTime;
                 statusDoc.expectedRestoreTime = parsedRestoreTime;
@@ -141,163 +171,221 @@ router.post("/power-status", authorizeEnhanced("super-admin", "admin", "company-
                 statusDoc.updatedBy = req.user._id;
             }
 
-            await statusDoc.save();
-
-            // Cancel any existing pending reminders for this feeder
-            await Reminder.updateMany(
-                { feeder: id, isSent: false, isCancelled: false },
-                { isCancelled: true }
-            );
-
-            // Schedule new reminders for upcoming events
-            const remindersToCreate = [];
-
-            // Schedule power off reminder if expectedOutageTime exists (10 mins before)
-            if (parsedOutageTime) {
-                const reminderTime = new Date(parsedOutageTime.getTime() - 10 * 60 * 1000);
-                if (reminderTime > new Date()) {
-                    remindersToCreate.push({
-                        feeder: id,
-                        feederName: feeder.name,
-                        reminderType: "power_off",
-                        scheduledTime: reminderTime,
-                        reason: scheduleReason
-                    });
-                }
+            try {
+                await statusDoc.save();
+            } catch (saveError) {
+                console.error(`[Admin] Failed to persist PowerStatus for feeder ${id}:`, saveError);
+                results.push({ feederId: id, success: false, message: "Failed to persist power status: " + saveError.message });
+                continue;
             }
 
-            // Schedule power on reminder if expectedRestoreTime exists (10 mins before)
-            if (parsedRestoreTime) {
-                const reminderTime = new Date(parsedRestoreTime.getTime() - 10 * 60 * 1000);
-                if (reminderTime > new Date()) {
-                    remindersToCreate.push({
-                        feeder: id,
-                        feederName: feeder.name,
-                        reminderType: "power_on",
-                        scheduledTime: reminderTime,
-                        reason: scheduleReason
-                    });
-                }
-            }
+            // Primary database update succeeded for this feeder
+            results.push({ feederId: id, success: true, status: finalStatus });
 
-            // Schedule maintenance start/end reminders if applicable
-            if (finalStatus === "maintenance") {
-                if (parsedMaintenanceStart) {
-                    const startReminderTime = new Date(parsedMaintenanceStart.getTime() - 10 * 60 * 1000);
-                    if (startReminderTime > new Date()) {
+            // --- 2. SECONDARY OPERATION: Reminders (Isolated) ---
+            try {
+                await Reminder.updateMany(
+                    { feeder: id, companyId: resolvedCompanyId, isSent: false, isCancelled: false },
+                    { isCancelled: true }
+                );
+
+                const remindersToCreate = [];
+
+                // Schedule power off reminder if expectedOutageTime exists (10 mins before)
+                if (parsedOutageTime) {
+                    const reminderTime = new Date(parsedOutageTime.getTime() - 10 * 60 * 1000);
+                    if (reminderTime > new Date()) {
                         remindersToCreate.push({
                             feeder: id,
                             feederName: feeder.name,
-                            reminderType: "maintenance_start",
-                            scheduledTime: startReminderTime,
-                            reason: scheduleReason
+                            reminderType: "power_off",
+                            scheduledTime: reminderTime,
+                            reason: scheduleReason,
+                            companyId: resolvedCompanyId
                         });
                     }
                 }
-                if (parsedMaintenanceEnd) {
-                    const endReminderTime = new Date(parsedMaintenanceEnd.getTime() - 10 * 60 * 1000);
-                    if (endReminderTime > new Date()) {
+
+                // Schedule power on reminder if expectedRestoreTime exists (10 mins before)
+                if (parsedRestoreTime) {
+                    const reminderTime = new Date(parsedRestoreTime.getTime() - 10 * 60 * 1000);
+                    if (reminderTime > new Date()) {
                         remindersToCreate.push({
                             feeder: id,
                             feederName: feeder.name,
-                            reminderType: "maintenance_end",
-                            scheduledTime: endReminderTime,
-                            reason: scheduleReason
+                            reminderType: "power_on",
+                            scheduledTime: reminderTime,
+                            reason: scheduleReason,
+                            companyId: resolvedCompanyId
                         });
                     }
                 }
-            }
 
-            if (remindersToCreate.length > 0) {
-                await Reminder.insertMany(remindersToCreate);
-                console.log(`[Admin] Scheduled ${remindersToCreate.length} reminder(s) for feeder ${feeder.name}`);
-            }
-
-            // Determine event type based on status and reason
-            let eventType = null;
-            if (finalStatus === "on") {
-                eventType = "power_restored";
-            } else if (finalStatus === "off") {
-                eventType = "power_outage";
-            } else if (finalStatus === "maintenance") {
-                // Check reason to determine scheduled vs emergency
-                if (scheduleReason && (scheduleReason.toLowerCase().includes("emergency") || scheduleReason.toLowerCase().includes("urgent"))) {
-                    eventType = "emergency_maintenance";
-                } else {
-                    eventType = "scheduled_maintenance";
+                // Schedule maintenance start/end reminders if applicable
+                if (finalStatus === "maintenance") {
+                    if (parsedMaintenanceStart) {
+                        const startReminderTime = new Date(parsedMaintenanceStart.getTime() - 10 * 60 * 1000);
+                        if (startReminderTime > new Date()) {
+                            remindersToCreate.push({
+                                feeder: id,
+                                feederName: feeder.name,
+                                reminderType: "maintenance_start",
+                                scheduledTime: startReminderTime,
+                                reason: scheduleReason,
+                                companyId: resolvedCompanyId
+                            });
+                        }
+                    }
+                    if (parsedMaintenanceEnd) {
+                        const endReminderTime = new Date(parsedMaintenanceEnd.getTime() - 10 * 60 * 1000);
+                        if (endReminderTime > new Date()) {
+                            remindersToCreate.push({
+                                feeder: id,
+                                feederName: feeder.name,
+                                reminderType: "maintenance_end",
+                                scheduledTime: endReminderTime,
+                                reason: scheduleReason,
+                                companyId: resolvedCompanyId
+                            });
+                        }
+                    }
                 }
+
+                if (remindersToCreate.length > 0) {
+                    await Reminder.insertMany(remindersToCreate);
+                    console.log(`[Admin] Scheduled ${remindersToCreate.length} reminder(s) for feeder ${feeder.name}`);
+                }
+            } catch (reminderError) {
+                console.warn(`[Admin] Reminder scheduling non-critical warning for feeder ${feeder.name}:`, reminderError.message);
             }
 
-            const log = new PowerLog({
-                feeder: id,
-                feederName: feeder.name,
-                status: finalStatus,
-                eventType,
-                reason: scheduleReason,
-                updatedBy: req.user._id
-            });
-            await log.save();
+            // --- 3. SECONDARY OPERATION: PowerLog Audit Trail (Isolated) ---
+            try {
+                let eventType = null;
+                if (finalStatus === "on") {
+                    eventType = "power_restored";
+                } else if (finalStatus === "off") {
+                    eventType = "power_outage";
+                } else if (finalStatus === "maintenance") {
+                    if (scheduleReason && (scheduleReason.toLowerCase().includes("emergency") || scheduleReason.toLowerCase().includes("urgent"))) {
+                        eventType = "emergency_maintenance";
+                    } else {
+                        eventType = "scheduled_maintenance";
+                    }
+                }
 
-            if (req.io) {
-                const powerStatusPayload = {
-                    feederId: id,
+                const log = new PowerLog({
+                    feeder: id,
                     feederName: feeder.name,
                     status: finalStatus,
-                    isActive,
-                    expectedOutageTime: statusDoc.expectedOutageTime,
-                    expectedRestoreTime: statusDoc.expectedRestoreTime,
-                    maintenanceStart: statusDoc.maintenanceStart,
-                    maintenanceEnd: statusDoc.maintenanceEnd,
-                    reason: statusDoc.reason,
-                    updatedBy: statusDoc.updatedBy,
-                    lastUpdated: statusDoc.lastUpdated
-                };
-
-                const targetRooms = new Set([
-                    "role_super-admin",
-                    `feeder_${id.toString()}`,
-                    `feeder_${feeder.name}`
-                ]);
-
-                targetRooms.forEach((room) => {
-                    req.io.to(room).emit("powerStatusUpdated", powerStatusPayload);
+                    previousStatus,
+                    eventType,
+                    reason: scheduleReason,
+                    expectedRestoreTime: parsedRestoreTime,
+                    maintenanceStart: parsedMaintenanceStart || (finalStatus === "maintenance" ? new Date() : null),
+                    maintenanceEnd: parsedMaintenanceEnd || (finalStatus === "maintenance" ? parsedRestoreTime : null),
+                    updatedBy: req.user._id,
+                    companyId: resolvedCompanyId,
+                    timestamp: new Date()
                 });
+                await log.save();
+            } catch (logError) {
+                console.warn(`[Admin] PowerLog audit creation non-critical warning for feeder ${feeder.name}:`, logError.message);
             }
 
-            const title = "Power Status Update";
-            let message = "";
-            if (finalStatus === "on") {
-                message = `Electricity is available in your area (${feeder.name}). Next outage scheduled for: ${parsedOutageTime ? parsedOutageTime.toISOString() : "TBD"}`;
-            } else if (finalStatus === "off") {
-                message = `Electricity is disrupted in your area (${feeder.name}). Expected restoration: ${parsedRestoreTime.toISOString()}`;
-            } else if (finalStatus === "maintenance") {
-                message = `Maintenance is in progress in your area (${feeder.name}). Expected completion: ${parsedRestoreTime.toISOString()}`;
+            // --- 4. SECONDARY OPERATION: Real-time Socket Emission (Isolated) ---
+            try {
+                if (req.io) {
+                    const powerStatusPayload = {
+                        feederId: id,
+                        feederName: feeder.name,
+                        status: finalStatus,
+                        isActive,
+                        expectedOutageTime: statusDoc.expectedOutageTime,
+                        expectedRestoreTime: statusDoc.expectedRestoreTime,
+                        maintenanceStart: statusDoc.maintenanceStart,
+                        maintenanceEnd: statusDoc.maintenanceEnd,
+                        reason: statusDoc.reason,
+                        updatedBy: { _id: req.user._id, fullName: req.user.fullName },
+                        lastUpdated: statusDoc.lastUpdated ? new Date(statusDoc.lastUpdated).toISOString() : new Date().toISOString(),
+                        companyId: resolvedCompanyId
+                    };
+
+                    const targetRooms = new Set([
+                        `company_${resolvedCompanyId.toString()}`,
+                        `feeder_${id.toString()}`,
+                        "role_platform-owner"
+                    ]);
+
+                    targetRooms.forEach((room) => {
+                        req.io.to(room).emit("powerStatusUpdated", powerStatusPayload);
+                    });
+                }
+            } catch (socketError) {
+                console.warn(`[Admin] Socket broadcast non-critical warning for feeder ${feeder.name}:`, socketError.message);
             }
 
-            await notifyArea({
-                feeder: id,
-                title,
-                message,
-                io: req.io,
-                sender: req.user._id,
-                isCustom: false
-            });
+            // --- 5. SECONDARY OPERATION: Area Notifications (Isolated) ---
+            try {
+                const title = "Power Status Update";
+                let message = "";
+                if (finalStatus === "on") {
+                    message = `Electricity is available in your area (${feeder.name}). Next outage scheduled for: ${parsedOutageTime ? parsedOutageTime.toISOString() : "TBD"}`;
+                } else if (finalStatus === "off") {
+                    message = `Electricity is disrupted in your area (${feeder.name}). Expected restoration: ${parsedRestoreTime.toISOString()}`;
+                } else if (finalStatus === "maintenance") {
+                    message = `Maintenance is in progress in your area (${feeder.name}). Expected completion: ${parsedRestoreTime.toISOString()}`;
+                }
 
-            results.push({ feederId: id, success: true, status: finalStatus });
+                await notifyArea({
+                    feeder: id,
+                    title,
+                    message,
+                    io: req.io,
+                    sender: req.user._id,
+                    companyId: resolvedCompanyId,
+                    isCustom: false
+                });
+            } catch (notifError) {
+                console.warn(`[Admin] Area notification non-critical warning for feeder ${feeder.name}:`, notifError.message);
+            }
         }
 
+        const successful = results.filter(r => r.success);
         const failed = results.filter(r => !r.success);
-        if (failed.length === targetFeederIds.length) {
-            return res.status(403).json({ message: "Failed to update any feeders", results });
+
+        // If every requested feeder failed, return 422 with full breakdown
+        if (successful.length === 0) {
+            return res.status(422).json({
+                success: false,
+                code: "FEEDER_UPDATE_FAILED",
+                message: "Failed to update any of the requested feeders",
+                results
+            });
         }
 
-        res.json({
+        // --- 6. CACHE INVALIDATION (Tenant-scoped, Centralized) ---
+        try {
+            const companyScope = req.user.companyId ? req.user.companyId.toString() : "*";
+            clearAnalyticsCache();
+            await invalidateTenantPowerAndAdminCaches(companyScope, targetFeederIds);
+        } catch (cacheErr) {
+            console.warn("[Admin] Cache invalidation warning:", cacheErr.message);
+        }
+
+        return res.status(200).json({
+            success: true,
             message: failed.length > 0 ? "Power status partially updated" : "Power status updated successfully",
             results
         });
     } catch (error) {
-        console.error("Error in update power status:", error);
-        res.status(500).json({ message: "Error updating power status", error: error.message });
+        console.error("Critical error in update power status:", error);
+        return res.status(500).json({
+            success: false,
+            code: "POWER_STATUS_UPDATE_ERROR",
+            message: "Error updating power status: " + error.message,
+            error: error.message
+        });
     }
 });
 
@@ -330,6 +418,7 @@ router.post("/send-notification", authorizeEnhanced("super-admin", "admin", "com
             message,
             io: req.io,
             sender: req.user._id,
+            companyId: req.user.companyId,
             isCustom: true
         });
 

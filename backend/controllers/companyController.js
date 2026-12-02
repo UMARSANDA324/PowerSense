@@ -1,3 +1,4 @@
+import cacheService, { buildTenantKey } from "../services/cacheService.js";
 import Company from "../models/Company.js";
 import Audit from "../models/Audit.js";
 import {
@@ -8,6 +9,7 @@ import {
     updateCompany,
     updateCompanyStatus,
     deleteCompany,
+    getCompanyDependencies,
     getActiveCompanies,
     getCompanyCountByStatus,
     searchCompanies,
@@ -25,6 +27,8 @@ import {
     provisionCompanySuperAdmin
 } from "../services/companyService.js";
 import { publishPlatformEvent } from "../services/platformEventDispatcher.js";
+import { resolveUserProvider } from "../services/tenantResolver.js";
+import { invalidatePlatformAnalyticsCache } from "../services/platformAnalyticsService.js";
 
 const isPlatformOwner = (req) => req.user?.role === "platform-owner";
 const canAccessCompany = (req, companyId) => (
@@ -37,6 +41,28 @@ const denyForeignCompany = (req, res, companyId) => {
         return true;
     }
     return false;
+};
+
+/**
+ * @desc    Get the authenticated user's electricity distribution provider
+ * @route   GET /api/companies/my-provider
+ * @access  Private (any authenticated user)
+ */
+export const getMyProviderController = async (req, res) => {
+    try {
+        const provider = await resolveUserProvider(req.user);
+        if (!provider) {
+            return res.status(200).json({
+                success: true,
+                data: null,
+                message: "No provider linked to your account"
+            });
+        }
+        return res.status(200).json({ success: true, data: provider });
+    } catch (error) {
+        console.error("[Company Controller] Error resolving user provider:", error);
+        return res.status(500).json({ success: false, message: "Failed to resolve your electricity provider" });
+    }
 };
 
 /**
@@ -98,6 +124,12 @@ export const getCompanyByIdController = async (req, res) => {
     try {
         const { id } = req.params;
         if (denyForeignCompany(req, res, id)) return;
+
+        const cacheKey = buildTenantKey(id, "company-metadata");
+        const cached = await cacheService.get(cacheKey);
+        if (cached) {
+            return res.status(200).json(cached);
+        }
         
         const company = await getCompanyById(id);
         
@@ -107,17 +139,13 @@ export const getCompanyByIdController = async (req, res) => {
                 message: "Company not found"
             });
         }
-
-        publishPlatformEvent({
-            type: "company.deleted",
-            companyId: company._id,
-            data: { company: { _id: company._id, name: company.name, code: company.code } }
-        });
         
-        res.status(200).json({
+        const payload = {
             success: true,
             data: company
-        });
+        };
+        cacheService.set(cacheKey, payload, 120).catch(() => {});
+        res.status(200).json(payload);
     } catch (error) {
         console.error("[Company Controller] Error getting company:", error);
         res.status(500).json({
@@ -237,6 +265,8 @@ export const updateCompanyController = async (req, res) => {
         }
 
         const company = await updateCompany(id, updateData);
+        cacheService.del(buildTenantKey(id, "company-metadata")).catch(() => {});
+        cacheService.delByPattern(buildTenantKey(id, "*")).catch(() => {});
         
         // Log Audit Event (Task 10)
         try {
@@ -366,23 +396,126 @@ export const updateCompanyStatusController = async (req, res) => {
  * @route   DELETE /api/companies/:id
  * @access  Private (Platform Owner only in future)
  */
+/**
+ * @desc    Get dependency counts for a company before deletion/archival
+ * @route   GET /api/companies/:id/dependencies
+ * @access  Private (Platform Owner only)
+ */
+export const getCompanyDependenciesController = async (req, res) => {
+    try {
+        if (!isPlatformOwner(req)) {
+            return res.status(403).json({ success: false, message: "Only Platform Owner can inspect company dependencies" });
+        }
+        const company = await getCompanyById(req.params.id);
+        if (!company) {
+            return res.status(404).json({ success: false, message: "Company not found" });
+        }
+        const dependencies = await getCompanyDependencies(req.params.id);
+        res.status(200).json({
+            success: true,
+            data: {
+                company: { _id: company._id, name: company.name, code: company.code, status: company.status },
+                dependencies
+            }
+        });
+    } catch (error) {
+        console.error("[Company Controller] Error inspecting dependencies:", error);
+        res.status(500).json({ success: false, message: error.message || "Failed to inspect company dependencies" });
+    }
+};
+
+/**
+ * @desc    Delete or safely archive a company
+ * @route   DELETE /api/companies/:id
+ * @access  Private (Platform Owner only)
+ */
 export const deleteCompanyController = async (req, res) => {
     try {
+        if (!isPlatformOwner(req)) {
+            return res.status(403).json({ success: false, message: "Only Platform Owner can delete or archive companies" });
+        }
+
         const { id } = req.params;
-        
-        const company = await deleteCompany(id);
-        
-        if (!company) {
+        const { reason, confirmName } = req.body || {};
+
+        const existing = await getCompanyById(id);
+        if (!existing) {
             return res.status(404).json({
                 success: false,
                 message: "Company not found"
             });
         }
-        
+
+        if (confirmName !== undefined && String(confirmName).trim() !== String(existing.name).trim()) {
+            return res.status(400).json({
+                success: false,
+                message: "Confirmation name does not match the company name"
+            });
+        }
+
+        const result = await deleteCompany(id, {
+            actorId: req.user._id,
+            reason: reason || "Platform Owner resource management"
+        });
+
+        if (!result) {
+            return res.status(404).json({
+                success: false,
+                message: "Company not found"
+            });
+        }
+
+        const { action, company, dependencies } = result;
+
+        // Audit record (preserved even if company document was permanently deleted)
+        await Audit.create({
+            auditId: `AUD-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            actionType: action === "archived" ? "governance-lifecycle-changed" : "company-delete",
+            companyId: existing._id,
+            performedBy: req.user._id,
+            userRole: req.user.role,
+            action: action === "archived" ? "Company Archived" : action === "already-archived" ? "Company Archive Checked" : "Company Permanently Deleted",
+            description: action === "archived"
+                ? `Archived company ${existing.name} (${existing.code}) due to ${dependencies.total} dependent record(s)`
+                : action === "already-archived"
+                    ? `Company ${existing.name} (${existing.code}) is already archived`
+                    : `Permanently deleted company ${existing.name} (${existing.code}) with zero dependencies`,
+            resourceType: "company",
+            resourceId: existing._id,
+            resourceName: existing.name,
+            result: "success",
+            reason: reason || undefined,
+            metadata: { action, dependencies },
+            sourceIP: req.ip
+        }).catch((err) => console.error("[Company Controller] Audit log failed:", err.message));
+
+        // Invalidate caches AFTER DB operation succeeds
+        invalidatePlatformAnalyticsCache();
+        await cacheService.delByPattern(buildTenantKey(id, "*")).catch(() => {});
+
+        publishPlatformEvent({
+            type: action === "deleted" ? "company.deleted" : "company.updated",
+            companyId: existing._id,
+            data: { companyId: existing._id, action, status: company?.status }
+        });
+        publishPlatformEvent({
+            type: "dashboard.metric.changed",
+            companyId: existing._id,
+            data: { metric: "companies" }
+        });
+
+        const message = action === "archived"
+            ? `Company "${existing.name}" was archived (not permanently deleted) because it has ${dependencies.total} dependent operational/historical record(s).`
+            : action === "already-archived"
+                ? `Company "${existing.name}" is already archived.`
+                : `Company "${existing.name}" was permanently deleted.`;
+
         res.status(200).json({
             success: true,
-            message: "Company deleted successfully",
-            data: company
+            action,
+            message,
+            data: company,
+            dependencies
         });
     } catch (error) {
         console.error("[Company Controller] Error deleting company:", error);
@@ -666,17 +799,81 @@ export const updateCompanyBrandingController = async (req, res) => {
 
 export const updateCompanyLogoController = async (req, res) => {
     try {
-        const { id } = req.params;
-        const { logoUrl, reason } = req.body;
+        let { id } = req.params;
 
-        if (!logoUrl) {
-            return res.status(400).json({ success: false, message: "logoUrl is required" });
+        // Accept both `logo` (frontend sends) and `logoUrl` (legacy) in the request body
+        const logo = req.body.logo !== undefined ? req.body.logo : req.body.logoUrl;
+
+        if (logo === undefined) {
+            return res.status(400).json({ success: false, message: "logo is required in request body" });
         }
 
-        const company = await updateCompanyBranding(id, { logoUrl }, req.user._id, reason);
+        if (logo !== null) {
+            if (typeof logo !== "string" || !logo.trim()) {
+                return res.status(400).json({ success: false, message: "logo must be a valid image data URI, URL, or null" });
+            }
+            const trimmedLogo = logo.trim();
+            const isDataUri = /^data:image\/(png|jpeg|jpg|webp|svg\+xml|svg|gif|x-icon|ico)(;[a-zA-Z0-9=._-]+)*;base64,[\sA-Za-z0-9+/=_-]+$/i.test(trimmedLogo);
+            const isHttpUrl = /^https?:\/\/.+/i.test(trimmedLogo) || trimmedLogo.startsWith("/");
+            if (!isDataUri && !isHttpUrl) {
+                return res.status(400).json({ success: false, message: "Unsupported logo format. Please upload PNG, JPEG, WEBP, or SVG." });
+            }
+            if (isDataUri && trimmedLogo.length > 3 * 1024 * 1024) {
+                return res.status(400).json({ success: false, message: "Company logo file must be under 2MB." });
+            }
+        }
+
+        // Resolve target company ID: fallback to user's companyId for self-service logo updates
+        if (!id || id === "my-company" || id === "undefined" || id === "null") {
+            id = req.user?.companyId?.toString();
+        }
+
+        if (!id) {
+            return res.status(400).json({ success: false, message: "Target company ID could not be determined" });
+        }
+
+        // Authorization: Platform Owner can update any company; Super Admin only their own
+        const isSuperAdmin = ["super-admin", "company-super-admin"].includes(req.user?.role);
+        if (!isPlatformOwner(req) && isSuperAdmin) {
+            const userCompanyIdStr = req.user?.companyId?.toString();
+            if (!userCompanyIdStr || userCompanyIdStr !== id.toString()) {
+                return res.status(403).json({ success: false, message: "Access denied: you can only update your own company's logo" });
+            }
+        } else if (!isPlatformOwner(req) && !isSuperAdmin) {
+            return res.status(403).json({ success: false, message: "Access denied: unauthorized to update company branding" });
+        }
+
+        const reason = req.body.reason || (logo === null ? "Logo removed" : "Logo updated");
+        const company = await updateCompanyBranding(id, { logo }, req.user._id, reason, req.user.role);
+
+        // Invalidate tenant company caches
+        try {
+            await cacheService.del(buildTenantKey(id, "company-metadata"));
+            await cacheService.delByPattern(buildTenantKey(id, "*"));
+        } catch (cErr) {}
+
+        // Broadcast real-time update to connected tenant clients
+        try {
+            if (req.io) {
+                req.io.to(`company_${id}`).emit("companyLogoUpdated", {
+                    companyId: id,
+                    logo: company.logo ?? null,
+                    company
+                });
+            }
+            publishPlatformEvent({
+                type: "company.updated",
+                companyId: company._id,
+                data: { company: { _id: company._id, logo: company.logo ?? null } }
+            });
+        } catch (_) {}
+
         res.status(200).json({ success: true, message: "Company logo updated successfully", data: company });
     } catch (error) {
         console.error("[Company Controller] Error updating company logo:", error);
+        if (error.message === "Company not found") {
+            return res.status(404).json({ success: false, message: "Company not found" });
+        }
         res.status(400).json({ success: false, message: error.message || "Failed to update company logo" });
     }
 };

@@ -1,3 +1,5 @@
+import cacheService, { buildTenantKey } from "../services/cacheService.js";
+import mongoose from "mongoose";
 import Report from "../models/Report.js";
 import Notification from "../models/Notification.js";
 import User from "../models/UserModel.js";
@@ -108,56 +110,79 @@ export const createReport = async (req, res) => {
             metadata: { reportId: populatedReport._id, issueType: populatedReport.issueType }
         });
 
-        // --- REAL-TIME EMISSION TO ADMINS ---
+        // --- REAL-TIME EMISSION TO TENANT ADMINS ---
         if (req.io) {
-            req.io.emit("newReport", populatedReport);
-            req.io.emit("reportAnalyzed", populatedReport);
+            const companyRoom = populatedReport.companyId ? `company_${populatedReport.companyId}` : null;
+            if (companyRoom) {
+                req.io.to(companyRoom).to("role_platform-owner").emit("newReport", populatedReport);
+                req.io.to(companyRoom).to("role_platform-owner").emit("reportAnalyzed", populatedReport);
+            } else {
+                req.io.to("role_platform-owner").emit("newReport", populatedReport);
+                req.io.to("role_platform-owner").emit("reportAnalyzed", populatedReport);
+            }
         }
 
-        // --- REAL-TIME NOTIFICATIONS TO ADMIN & SUPER ADMIN ---
+        // --- REAL-TIME NOTIFICATIONS TO AREA ADMIN & SUPER ADMIN ---
         
-        // 1. Find the feeder object to get its ID if we only have the name
-        const feederObj = await Feeder.findOne({ name: feeder });
-        const feederId = feederObj ? feederObj._id : null;
+        // 1. Resolve user's registered area and feeder using trusted server-side context where available
+        const effectiveArea = req.user?.ward || req.user?.lga || area;
+        const effectiveFeeder = req.user?.feeder || feeder;
 
-        // 2. Find the Admin(s) for this feeder and all Super Admins
-        // CRITICAL: Apply tenant filtering to prevent cross-tenant notifications
+        // 2. Resolve feeder object and ID
+        const isFeederObjectId = mongoose.Types.ObjectId.isValid(effectiveFeeder);
+        const feederLookup = isFeederObjectId ? { _id: effectiveFeeder } : { name: effectiveFeeder };
+        if (companyId) feederLookup.companyId = companyId;
+        const feederObj = await Feeder.findOne(feederLookup);
+        const resolvedFeederId = feederObj ? feederObj._id : (isFeederObjectId ? effectiveFeeder : null);
+        const resolvedFeederName = feederObj ? feederObj.name : effectiveFeeder;
+
+        // 3. Find assigned administrator(s) for this feeder and tenant super admins
+        // CRITICAL: Strictly apply tenant filtering to prevent cross-tenant notifications
+        const orConditions = [
+            { role: "super-admin" },
+            { role: "company-super-admin" }
+        ];
+
+        if (resolvedFeederId) {
+            orConditions.push(
+                { role: "admin", assignedFeeders: resolvedFeederId },
+                { role: "regional-admin", assignedFeeders: resolvedFeederId }
+            );
+        }
+
         const baseFilter = {
-            $or: [
-                { role: "super-admin" },
-                { role: "company-super-admin" },
-                { role: "admin", assignedFeeders: feederId }
-            ],
+            $or: orConditions,
             notificationPreference: { $ne: "off" }
         };
         
         // Only filter by companyId if user is not platform owner
         if (req.user?.role !== 'platform-owner') {
-            if (req.user?.companyId) {
-                baseFilter.companyId = req.user.companyId;
-            } else {
-                // If no companyId and not platform owner, find no one
-                baseFilter.companyId = null;
-            }
+            baseFilter.companyId = companyId;
         }
         
-        const admins = await User.find(baseFilter).select("_id notificationPreference email phone");
+        const admins = await User.find(baseFilter).select("_id role notificationPreference email phone companyId");
 
         if (admins.length > 0) {
             const adminIds = admins.map(a => a._id);
-            const title = `New ${populatedReport.severity?.toUpperCase() || "Incident"} Report 🚨`;
-            const message = `Issue: ${populatedReport.aiClassification || issueType} in ${area} (${feeder}). AI Summary: ${populatedReport.aiSummary || description}`;
+            const severityLabel = (populatedReport.severity || "medium").toUpperCase();
+            const title = `New User Report: ${populatedReport.issueType || "Incident"} 🚨`;
+            const message = `A new ${populatedReport.issueType} report has been submitted by ${populatedReport.fullName || "a user"} in ${effectiveArea}.\nFeeder: ${resolvedFeederName}\nSeverity: ${severityLabel}\nStatus: ${populatedReport.status}\nReport ID: ${populatedReport._id}`;
             
             await sendBulkNotifications({
                 userIds: adminIds,
                 title,
                 message,
+                adminTitle: title,
+                adminMessage: message,
                 io: req.io,
                 sender: req.user?._id || null,
-                targetArea: { feeder: feederId, ward: area },
+                targetArea: { feeder: resolvedFeederName, ward: effectiveArea, companyId },
                 isCustom: false
             });
         }
+
+        const companyScope = populatedReport.companyId ? populatedReport.companyId.toString() : "*";
+        cacheService.delByPattern(buildTenantKey(companyScope, "admin-stats", "*")).catch(() => {});
 
         res.status(201).json({ message: "Report submitted successfully.", report: populatedReport });
     } catch (error) {
@@ -210,6 +235,13 @@ export const updateReportStatus = async (req, res) => {
         const report = await Report.findById(req.params.id);
         if (!report) return res.status(404).json({ message: "Report not found." });
 
+        // Enforce strict tenant isolation before feeder check
+        if (req.user.role !== "platform-owner" && req.user.companyId && report.companyId) {
+            if (report.companyId.toString() !== req.user.companyId.toString()) {
+                return res.status(403).json({ message: "Access denied: report belongs to another company." });
+            }
+        }
+
         // Verify admin has access to this feeder
         const hasAccess = await hasFeederAccess(req.user, report.feeder);
         if (!hasAccess) {
@@ -219,6 +251,17 @@ export const updateReportStatus = async (req, res) => {
         const oldStatus = report.status;
         report.status = status;
         await report.save();
+
+        if (req.io) {
+            const companyRoom = report.companyId ? `company_${report.companyId}` : null;
+            if (companyRoom) {
+                req.io.to(companyRoom).to("role_platform-owner").emit("reportUpdated", report);
+                req.io.to(companyRoom).to("role_platform-owner").emit("adminStatsInvalidated", { companyId: report.companyId });
+            } else {
+                req.io.to("role_platform-owner").emit("reportUpdated", report);
+                req.io.to("role_platform-owner").emit("adminStatsInvalidated", { companyId: report.companyId });
+            }
+        }
 
         // If status is changed to Resolved, notify the user
         if (status === "Resolved" && oldStatus !== "Resolved" && report.user) {
@@ -233,6 +276,9 @@ export const updateReportStatus = async (req, res) => {
                 });
             }
         }
+
+        const companyScope = report.companyId ? report.companyId.toString() : "unscoped";
+        cacheService.delByPattern(buildTenantKey(companyScope, "admin-stats", "*")).catch(() => {});
 
         res.json({ message: "Report status updated.", report });
     } catch (error) {

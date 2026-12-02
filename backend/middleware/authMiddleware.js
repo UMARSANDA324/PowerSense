@@ -21,15 +21,24 @@ export const protect = async (req, res, next) => {
                 return res.status(401).json({ message: "Not authorized, user not found" });
             }
 
-            // Task 6: Block Admin/SuperAdmin requests for suspended companies
+            if (req.user.isActive === false) {
+                return res.status(401).json({
+                    message: "Not authorized, account has been deactivated",
+                    code: "ACCOUNT_DEACTIVATED"
+                });
+            }
+
+            // Task 6: Block Admin/SuperAdmin requests for suspended or archived companies
             // Platform Owner is never blocked (they have global access)
             const blockedRoles = ["admin", "super-admin", "company-super-admin", "regional-admin"];
             if (blockedRoles.includes(req.user.role) && req.user.companyId) {
                 const company = await Company.findById(req.user.companyId).select("status name suspension");
-                if (company && company.status === "suspended") {
+                if (company && ["suspended", "archived"].includes(company.status)) {
                     return res.status(403).json({
-                        message: `Access denied. Your company (${company.name}) has been suspended.`,
-                        code: "COMPANY_SUSPENDED",
+                        message: company.status === "archived"
+                            ? `Access denied. Your company (${company.name}) has been archived.`
+                            : `Access denied. Your company (${company.name}) has been suspended.`,
+                        code: company.status === "archived" ? "COMPANY_ARCHIVED" : "COMPANY_SUSPENDED",
                         suspensionReason: company.suspension?.reason || "No reason provided",
                         suspendedAt: company.suspension?.suspendedAt
                     });

@@ -23,8 +23,18 @@ const errorHandler = (err, req, res, next) => {
         });
     }
 
-    // Determine status code (default to 500 if it's 200 somehow)
-    const statusCode = res.statusCode === 200 ? 500 : res.statusCode;
+    // Catch payload too large errors (e.g. from body-parser)
+    if (err.status === 413 || err.type === 'entity.too.large') {
+        console.error(`[Error] PayloadTooLarge on ${req.method} ${req.url}:`, err.message);
+        return res.status(413).json({
+            success: false,
+            message: "Payload too large. The request body exceeds the maximum allowed limit.",
+            error: err.message
+        });
+    }
+
+    // Determine status code (respect err.status / err.statusCode)
+    const statusCode = err.status || err.statusCode || (res.statusCode === 200 ? 500 : res.statusCode);
     
     // Log error for developers
     console.error(`[Error] ${req.method} ${req.url}:`, err.message);

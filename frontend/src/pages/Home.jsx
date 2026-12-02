@@ -1,16 +1,22 @@
-import { useMemo, lazy, Suspense } from "react";
+import { useMemo, useState, useEffect, lazy, Suspense } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { Lock, Zap } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import CompanyBadge from "../components/CompanyBadge";
 import { useDashboard } from "../context/DashboardProvider";
 import FemaleAvatar from "../components/FemaleAvatar";
-import { SkeletonHealthCard, SkeletonGrid, SkeletonInsightCard } from "../components/SkeletonLoader";
+import { SkeletonGrid } from "../components/SkeletonLoader";
 import PowerCountdown from "../components/PowerCountdown";
 import { formatLastUpdated } from "../utils/dateConverter";
+import { getMyProvider } from "../services/authService";
 
 // Lazy load the analytics component - only loaded when visible
 const HomeAnalytics = lazy(() => import("../components/HomeAnalytics"));
+
+const cleanFeederName = (name) => {
+  if (!name) return "";
+  return name.replace(/\s*\(auto-created\)/i, "").trim();
+};
 
 const Home = () => {
   const navigate = useNavigate();
@@ -22,11 +28,35 @@ const Home = () => {
     refreshPowerStatus,
   } = useDashboard();
 
+  // Electricity provider identity (authoritative server resolution)
+  const [provider, setProvider] = useState(user?.company || null);
+  useEffect(() => {
+    if (user?.company) setProvider(user.company);
+    getMyProvider()
+      .then((p) => {
+        if (p) setProvider(p);
+      })
+      .catch(() => {});
+
+    const handleLogoUpdate = (e) => {
+      if (e.detail?.company) {
+        setProvider(prev => ({ ...(prev || {}), ...e.detail.company, logo: e.detail.logo }));
+      } else if (e.detail?.logo !== undefined) {
+        setProvider(prev => ({ ...(prev || {}), logo: e.detail.logo }));
+      }
+    };
+    window.addEventListener("company-logo-updated", handleLogoUpdate);
+    return () => window.removeEventListener("company-logo-updated", handleLogoUpdate);
+  }, [user?._id, user?.company]);
+
   // ===== POWER STATUS DERIVATION =====
-  const status = powerStatus.status || (powerStatus.isActive ? "on" : "off");
+  const rawStatus = (powerStatus?.status || (powerStatus?.isActive ? "on" : "off")).toLowerCase();
+  const status = rawStatus === "maintenance" ? "maintenance" : rawStatus === "off" ? "off" : "on";
   const isPowerOn = status === "on";
   const isMaintenance = status === "maintenance";
   const isPowerOff = status === "off";
+
+  const assignedFeederName = cleanFeederName(user?.assignedFeeders?.[0]?.name || user?.feeder);
 
   // ===== NIKOLA INSIGHTS (MEMOIZED) =====
   const insights = useMemo(() => {
@@ -35,7 +65,7 @@ const Home = () => {
     }
 
     const insightList = [];
-    
+
     // Add insights based on available data (status, lastUpdated, etc.)
     if (isPowerOn) {
       insightList.push("Your feeder has remained stable today.");
@@ -70,7 +100,7 @@ const Home = () => {
             <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight truncate">
               {getGreeting()}, {displayName}
             </h2>
-            <CompanyBadge prefix="Served by" variant="header" className="!py-0" />
+            <CompanyBadge prefix="Served by" company={provider} variant="header" className="!py-0" />
             <p className="text-xs text-slate-400 font-semibold tracking-wide">Welcome back to Nikola.</p>
           </div>
         </div>
@@ -87,19 +117,27 @@ const Home = () => {
                 <p className="text-xs opacity-90">Login to unlock feeder intelligence</p>
               </div>
             </div>
-            <Link to="/login" className="bg-white text-blue-600 px-5 py-2 rounded-xl font-bold text-xs uppercase hover:bg-blue-50 transition-all">
+            <Link
+              to="/login"
+              className="bg-white text-blue-600 px-5 py-2 rounded-xl font-bold text-xs uppercase hover:bg-blue-50 transition-all"
+            >
               Login
             </Link>
           </div>
         )}
 
         {/* ===== ABOVE THE FOLD: FEEDER STATUS HERO ===== */}
-        <div className={`relative overflow-hidden rounded-[2rem] border p-8 shadow-xl transition-all duration-500 bg-white animate-in fade-in duration-300 ${
-          isLoading ? "border-slate-100" :
-          isPowerOn ? "border-green-100 shadow-green-100/20" :
-          isMaintenance ? "border-yellow-100 shadow-yellow-100/20" :
-          "border-red-100 shadow-red-100/20"
-        }`}>
+        <div
+          className={`relative overflow-hidden rounded-[2rem] border p-8 shadow-xl transition-all duration-500 bg-white animate-in fade-in duration-300 ${
+            isLoading
+              ? "border-slate-100"
+              : isPowerOn
+              ? "border-green-100 shadow-green-100/20"
+              : isMaintenance
+              ? "border-yellow-100 shadow-yellow-100/20"
+              : "border-red-100 shadow-red-100/20"
+          }`}
+        >
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 relative z-10">
             <div className="space-y-2">
               <div className="flex items-center gap-2 text-xs font-bold text-slate-400 uppercase tracking-widest">
@@ -107,10 +145,10 @@ const Home = () => {
                 Assigned Feeder
               </div>
               <h1 className="text-3xl font-black text-slate-900 tracking-tight">
-                {user?.assignedFeeders?.[0]?.name || user?.feeder || "Not Configured"}
+                {assignedFeederName || "Not Configured"}
               </h1>
               <p className="text-sm font-semibold text-slate-500">
-                Area: {user?.ward || user?.state || "Unknown"}
+                Area: {user?.ward || user?.lga || user?.state || "Unknown"}
               </p>
             </div>
 
@@ -122,16 +160,20 @@ const Home = () => {
                 </div>
               ) : (
                 <>
-                  <div className={`flex items-center gap-2.5 px-6 py-3 rounded-2xl text-sm font-black tracking-wider uppercase shadow-sm ${
-                    isPowerOn ? "bg-green-500 text-white" :
-                    isMaintenance ? "bg-yellow-500 text-white" :
-                    "bg-red-500 text-white"
-                  }`}>
+                  <div
+                    className={`flex items-center gap-2.5 px-6 py-3 rounded-2xl text-sm font-black tracking-wider uppercase shadow-sm ${
+                      isPowerOn
+                        ? "bg-green-500 text-white"
+                        : isMaintenance
+                        ? "bg-yellow-500 text-white"
+                        : "bg-red-500 text-white"
+                    }`}
+                  >
                     <span className="w-2.5 h-2.5 rounded-full bg-white animate-pulse" />
                     {status === "on" ? "ONLINE" : status === "maintenance" ? "MAINTENANCE" : "OFFLINE"}
                   </div>
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1.5">
-                    Last Updated: {formatLastUpdated(powerStatus.lastUpdated)}
+                    Last Updated: {formatLastUpdated(powerStatus?.lastUpdated)}
                   </span>
                 </>
               )}
@@ -147,29 +189,27 @@ const Home = () => {
 
         <PowerCountdown
           status={status}
-          expectedOutageTime={powerStatus.expectedOutageTime}
-          expectedRestoreTime={powerStatus.expectedRestoreTime}
-          maintenanceStart={powerStatus.maintenanceStart}
-          maintenanceEnd={powerStatus.maintenanceEnd}
-          reason={powerStatus.reason || powerStatus.maintenanceReason}
-          updatedBy={powerStatus.updatedBy}
-          nextScheduledOutage={powerStatus.nextScheduledOutage}
-          estimatedRestoreTime={powerStatus.estimatedNextOutage}
+          expectedOutageTime={powerStatus?.expectedOutageTime}
+          expectedRestoreTime={powerStatus?.expectedRestoreTime}
+          maintenanceStart={powerStatus?.maintenanceStart}
+          maintenanceEnd={powerStatus?.maintenanceEnd}
+          reason={powerStatus?.reason || powerStatus?.maintenanceReason}
+          updatedBy={powerStatus?.updatedBy}
+          nextScheduledOutage={powerStatus?.nextScheduledOutage}
+          estimatedRestoreTime={powerStatus?.estimatedNextOutage}
           onExpire={refreshPowerStatus}
         />
 
-
-
         {/* ===== LAZY LOAD: ANALYTICS SECTION (BELOW THE FOLD) ===== */}
-        <Suspense fallback={
-          <div className="space-y-6 animate-in fade-in duration-500">
-            <SkeletonHealthCard />
-            <SkeletonGrid count={4} />
-            <SkeletonInsightCard />
-          </div>
-        }>
-          <div className="space-y-6 animate-in fade-in duration-500">
-            <HomeAnalytics user={user} userFeeder={user?.feeder} />
+        <Suspense
+          fallback={
+            <div className="animate-in fade-in duration-500">
+              <SkeletonGrid count={2} />
+            </div>
+          }
+        >
+          <div className="animate-in fade-in duration-500">
+            <HomeAnalytics user={user} userFeeder={assignedFeederName} />
           </div>
         </Suspense>
 

@@ -6,8 +6,8 @@ export const SkeletonCard = ({ className = "" }) => (
   </div>
 );
 
-export const SkeletonGrid = ({ count = 4 }) => (
-  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+export const SkeletonGrid = ({ count = 4, className }) => (
+  <div className={className || (count === 2 ? "grid grid-cols-2 gap-4" : "grid grid-cols-2 md:grid-cols-4 gap-4")}>
     {Array(count).fill(0).map((_, i) => (
       <div key={i} className="bg-white border border-slate-100 rounded-3xl p-5 shadow-sm">
         <div className="bg-slate-200 rounded-xl w-10 h-10 animate-pulse mb-4" />

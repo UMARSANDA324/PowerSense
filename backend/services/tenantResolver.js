@@ -7,6 +7,7 @@
 
 import Company from '../models/Company.js';
 import User from '../models/UserModel.js';
+import Feeder from '../models/Location/Feeder.js';
 
 /**
  * Resolve tenant from user
@@ -162,5 +163,87 @@ export async function getAccessibleCompanies(userId) {
   } catch (error) {
     console.error('Error getting accessible companies:', error);
     return [];
+  }
+}
+
+/**
+ * Authoritatively resolve the electricity provider company serving a user.
+ * Resolution chain:
+ * 1. user.companyId (direct tenant assignment)
+ * 2. Feeder companyId (from user.feeder name or user.assignedFeeders)
+ * 3. Default active company
+ *
+ * @param {Object|string} userOrUserId - User document or user ID
+ * @returns {Promise<Object|null>} Provider info: { _id, name, shortName, code, logo, ... }
+ */
+export async function resolveUserProvider(userOrUserId) {
+  try {
+    let user = userOrUserId;
+    if (!user) return null;
+
+    if (typeof user === 'string' || user._bsontype === 'ObjectID' || (user._id && !user.role)) {
+      const uId = user._id || user;
+      user = await User.findById(uId).select('role companyId feeder assignedFeeders').lean();
+    }
+
+    if (!user) return null;
+    if (user.role === 'platform-owner') return null;
+
+    let companyId = user.companyId;
+
+    // Check feeder by name if companyId not directly set
+    if (!companyId && user.feeder) {
+      const feederDoc = await Feeder.findOne({ name: user.feeder }).select('companyId').lean();
+      if (feederDoc?.companyId) {
+        companyId = feederDoc.companyId;
+      }
+    }
+
+    // Check assignedFeeders array if companyId still not found
+    if (!companyId && Array.isArray(user.assignedFeeders) && user.assignedFeeders.length > 0) {
+      const feederId = user.assignedFeeders[0]?._id || user.assignedFeeders[0];
+      if (feederId) {
+        const feederDoc = await Feeder.findById(feederId).select('companyId').lean();
+        if (feederDoc?.companyId) {
+          companyId = feederDoc.companyId;
+        }
+      }
+    }
+
+    // Fall back to default company if available
+    if (!companyId) {
+      const defaultComp = await getDefaultCompany();
+      if (defaultComp) {
+        companyId = defaultComp._id;
+      }
+    }
+
+    if (!companyId) return null;
+
+    const company = await Company.findById(companyId)
+      .select('name shortName code logo branding settings coverageStates coverageCountry')
+      .lean();
+
+    if (!company) return null;
+
+    const logo = company.logo || company.branding?.logo || company.profile?.logo || company.settings?.theme?.logo || null;
+
+    // If user is in DB and missing companyId, backfill it asynchronously
+    if (user._id && !user.companyId) {
+      User.findByIdAndUpdate(user._id, { companyId: company._id }).exec().catch(() => {});
+    }
+
+    return {
+      _id: company._id,
+      name: company.name,
+      shortName: company.shortName,
+      code: company.code,
+      logo,
+      coverageStates: company.coverageStates || [],
+      coverageCountry: company.coverageCountry || 'Nigeria'
+    };
+  } catch (error) {
+    console.error('Error resolving user electricity provider:', error);
+    return null;
   }
 }

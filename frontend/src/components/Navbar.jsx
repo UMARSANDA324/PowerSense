@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
-import { Bell, MapPin, Menu, X, Home, FileText, Activity, AlertTriangle, User, LogOut, AlertCircle, Shield, Clock, CheckCircle2, Gauge, BrainCircuit } from "lucide-react";
+import { Bell, MapPin, Menu, X, Home, FileText, Activity, AlertTriangle, User, LogOut, AlertCircle, Shield, ShieldCheck, Clock, CheckCircle2, Gauge, BrainCircuit } from "lucide-react";
 import { logout, getCurrentUser } from "../services/authService";
+import { useAuth } from "../context/AuthContext";
+import { isSuperAdmin, isAdmin as checkAdmin } from "../constants/roles";
 import notificationService from "../services/notificationService";
 import socket from "../services/socket";
 import nikolaLogo from "../assets/images/nikola.jpeg";
@@ -83,18 +85,50 @@ const Navbar = () => {
 
   const unreadCount = notifications.filter(n => !n.read).length;
 
-  const user = getCurrentUser();
-  const isAdmin = user && (user.role === "admin" || user.role === "super-admin" || user.role === "company-super-admin" || user.role === "regional-admin");
+  const authContext = useAuth();
+  const user = authContext?.user || getCurrentUser();
+  const effectiveRole = user?.role || user?.normalizedRole;
+  const isSuperAdminUser = isSuperAdmin(effectiveRole);
+  const isAdminUser = checkAdmin(effectiveRole) || effectiveRole === "regional-admin";
 
-  const sidebarLinks = [];
-  // sidebarLinks.push({ path: "/map", icon: <MapPin size={20} />, label: "Map" }); // Temporarily hidden for MVP
-  if (isAdmin) {
-    sidebarLinks.push({ path: "/admin-dashboard", icon: <Shield size={20} />, label: "Admin Panel" });
-    sidebarLinks.push({ path: "/ai-dashboard", icon: <BrainCircuit size={20} />, label: "AI Dashboard" });
-  }
+  let sidebarLinks = [];
 
-  if (user && (user.role === "super-admin" || user.role === "company-super-admin")) {
-    sidebarLinks.push({ path: "/super-admin-dashboard", icon: <img src="/logo.png" alt="Logo" className="w-5 h-5 object-contain" />, label: "Super Admin" });
+  if (isSuperAdminUser) {
+    // Super Admin: exactly two entries (top-level dashboard switcher)
+    sidebarLinks = [
+      {
+        path: "/super-admin-dashboard",
+        icon: <ShieldCheck size={20} />,
+        label: "Super Admin",
+      },
+      {
+        path: "/admin-dashboard",
+        icon: <Shield size={20} />,
+        label: "Admin Panel",
+      },
+    ];
+  } else if (isAdminUser) {
+    // Company Admin / Regional Admin: exactly one entry (Admin Panel)
+    sidebarLinks = [
+      {
+        path: "/admin-dashboard",
+        icon: <Shield size={20} />,
+        label: "Admin Panel",
+      },
+    ];
+  } else {
+    // Standard navigation for other roles (User, etc.)
+    sidebarLinks = [
+      { path: "/", icon: <Home size={20} />, label: "Home" },
+      { path: "/all-status", icon: <Activity size={20} />, label: "Electricity Status" },
+      { path: "/report-issue", icon: <AlertCircle size={20} />, label: "Report a Fault" },
+      { path: "/status", icon: <Clock size={20} />, label: "Power History" },
+      { path: "/profile", icon: <User size={20} />, label: "My Profile" },
+    ];
+
+    if (effectiveRole === "platform-owner") {
+      sidebarLinks.push({ path: "/platform-owner", icon: <Gauge size={20} />, label: "Platform Owner" });
+    }
   }
 
   const toggleMenu = () => setIsMenuOpen(!isMenuOpen);
@@ -110,31 +144,30 @@ const Navbar = () => {
     <>
       <nav className="fixed top-0 left-0 right-0 bg-white border-b border-gray-100 py-4 px-6 z-50 shadow-sm">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
-          {/* Left Side: Hamburger & Brand */}
+          {/* Left Side: Brand */}
           <div className="flex items-center gap-3">
-            {isAdmin && (
-              <button
-                onClick={toggleMenu}
-                className="p-2 -ml-2 text-gray-600 transition-all active:scale-90"
-                aria-label="Menu"
-              >
-                <Menu size={24} />
-              </button>
-            )}
             <Link to="/" className="flex items-center gap-2.5 text-2xl font-bold text-blue-600 transition-transform active:scale-95 flex-shrink-0">
-              <img src={nikolaLogo} alt="Nikola Logo" className="w-10 h-10 object-contain rounded-xl flex-shrink-0" />
+              <img src={nikolaLogo} alt="Nikola Logo" width="40" height="40" className="w-10 h-10 object-contain rounded-xl flex-shrink-0" />
               <span className="tracking-tight sm:inline">Nikola</span>
             </Link>
           </div>
 
-          {/* Right Side: Location, Notification & User */}
-          <div className="flex items-center gap-2 sm:gap-4 flex-shrink-0">
-
+          {/* Right Side: Location, Notification & Hamburger Menu */}
+          <div className="flex items-center gap-1 sm:gap-3 flex-shrink-0">
             {user && (
               <>
+                {/* Location Icon */}
+                <button
+                  className="p-2 text-gray-500 hover:text-gray-700 transition-all active:scale-90"
+                  aria-label="Location"
+                  onClick={() => setShowLocationModal(true)}
+                >
+                  <MapPin size={22} />
+                </button>
+
                 {/* Notification Icon */}
                 <button
-                  className="p-2 text-gray-500 transition-all active:scale-90 relative"
+                  className="p-2 text-gray-500 hover:text-gray-700 transition-all active:scale-90 relative"
                   aria-label="Notifications"
                   onClick={() => setShowNotifications(true)}
                 >
@@ -145,16 +178,17 @@ const Navbar = () => {
                     </span>
                   )}
                 </button>
+
+                {/* Hamburger Menu Icon */}
+                <button
+                  onClick={toggleMenu}
+                  className="p-2 text-gray-600 hover:text-gray-900 transition-all active:scale-90"
+                  aria-label="Menu"
+                >
+                  <Menu size={24} />
+                </button>
               </>
             )}
-
-            {/* Desktop Map Link - Temporarily hidden for MVP */}
-            {/* <Link 
-              to="/map"
-              className="hidden sm:flex items-center gap-2 bg-gray-50 text-gray-700 px-4 py-2 rounded-xl font-bold text-xs uppercase tracking-widest hover:bg-gray-100 transition-all border border-gray-100"
-            >
-              <MapPin size={16} /> Map
-            </Link> */}
 
             {!user && (
               <Link 
@@ -254,15 +288,6 @@ const Navbar = () => {
                 </div>
               </div>
             </div>
-            {user && (
-              <button
-                className="p-2 text-gray-500 transition-all active:scale-90"
-                aria-label="Location"
-                onClick={() => setShowLocationModal(true)}
-              >
-                <MapPin size={22} />
-              </button>
-            )}
 
           </div>
         </div>

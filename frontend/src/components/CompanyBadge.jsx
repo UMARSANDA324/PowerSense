@@ -1,11 +1,11 @@
-import React from "react";
+import React, { useState, useEffect } from "react";
 import { Building2 } from "lucide-react";
-import { getCurrentUser } from "../services/authService";
+import { getCurrentUser, getMyProvider } from "../services/authService";
 
 /**
  * Reusable Company Identity Badge Component
  * Displays the user's assigned electricity distribution company (logo + name).
- * Dynamically retrieves company identity from user context — no hardcoded branding.
+ * Dynamically retrieves company identity from user context & authoritative provider API — no hardcoded branding.
  */
 const CompanyBadge = ({
   prefix = "",
@@ -14,8 +14,38 @@ const CompanyBadge = ({
   className = "",
   showPrefix = true
 }) => {
-  const currentUser = getCurrentUser();
-  const company = propCompany || currentUser?.company || null;
+  const [currentCompany, setCurrentCompany] = useState(() => {
+    const currentUser = getCurrentUser();
+    return propCompany || currentUser?.company || null;
+  });
+
+  useEffect(() => {
+    if (propCompany) {
+      setCurrentCompany(propCompany);
+    } else {
+      const currentUser = getCurrentUser();
+      if (currentUser?.company) setCurrentCompany(currentUser.company);
+      getMyProvider()
+        .then((prov) => {
+          if (prov) setCurrentCompany(prov);
+        })
+        .catch(() => {});
+    }
+  }, [propCompany]);
+
+  useEffect(() => {
+    const handleLogoUpdate = (e) => {
+      if (e.detail?.company) {
+        setCurrentCompany(prev => ({ ...(prev || {}), ...e.detail.company, logo: e.detail.logo }));
+      } else if (e.detail?.logo !== undefined) {
+        setCurrentCompany(prev => ({ ...(prev || {}), logo: e.detail.logo }));
+      }
+    };
+    window.addEventListener("company-logo-updated", handleLogoUpdate);
+    return () => window.removeEventListener("company-logo-updated", handleLogoUpdate);
+  }, []);
+
+  const company = currentCompany;
   const companyName = company?.name || company?.shortName || "Electricity Distribution Provider";
   const logoUrl = company?.logo || null;
 
@@ -32,12 +62,13 @@ const CompanyBadge = ({
           <div className="flex items-center gap-2 mt-0.5">
             {logoUrl ? (
               <img
+                key={logoUrl}
                 src={logoUrl}
                 alt={companyName}
                 className="h-6 w-auto max-w-[100px] object-contain rounded-md"
                 onError={(e) => {
                   e.target.style.display = "none";
-                  e.target.nextSibling.style.display = "flex";
+                  if (e.target.nextSibling) e.target.nextSibling.style.display = "flex";
                 }}
               />
             ) : null}
@@ -65,12 +96,13 @@ const CompanyBadge = ({
         <div className="flex items-center gap-3 min-w-0">
           {logoUrl ? (
             <img
+              key={logoUrl}
               src={logoUrl}
               alt={companyName}
               className="h-7 w-auto max-w-[90px] object-contain rounded-md flex-shrink-0"
               onError={(e) => {
                 e.target.style.display = "none";
-                e.target.nextSibling.style.display = "flex";
+                if (e.target.nextSibling) e.target.nextSibling.style.display = "flex";
               }}
             />
           ) : null}

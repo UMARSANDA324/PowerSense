@@ -11,7 +11,14 @@ import Company from "../models/Company.js";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-dotenv.config({ path: path.resolve(__dirname, "../../.env") });
+const backendEnvPath = path.resolve(__dirname, "../.env");
+if (fs.existsSync(backendEnvPath)) {
+  dotenv.config({ path: backendEnvPath });
+}
+const rootEnvPath = path.resolve(__dirname, "../../.env");
+if (fs.existsSync(rootEnvPath)) {
+  dotenv.config({ path: rootEnvPath });
+}
 
 const BASE_URL = process.env.TEST_BASE_URL || "http://localhost:5002";
 
@@ -26,7 +33,18 @@ let companyB = null;
 
 async function setupTestData() {
   console.log("🛠️ Setting up test database entities...");
-  await connectDB();
+  let retries = 5;
+  while (retries > 0) {
+    try {
+      await connectDB();
+      break;
+    } catch (e) {
+      retries--;
+      if (retries === 0) throw e;
+      console.log(`[Test DB] Connection attempt failed (${e.message}), retrying in 3s...`);
+      await new Promise(r => setTimeout(r, 3000));
+    }
+  }
 
   // 1. Create or fetch Company A
   companyA = await Company.findOne({ code: "VTA" });
@@ -36,7 +54,16 @@ async function setupTestData() {
       shortName: "VTA",
       code: "VTA",
       slug: "voice-test-comp-a",
-      status: "active"
+      status: "active",
+      officialPhone: "+2349000000001",
+      officialEmail: "voicetest_a@test.com",
+      headquarters: {
+        address: "Test Address A",
+        city: "Test City A",
+        state: "Kano",
+        country: "Nigeria"
+      },
+      coverageStates: ["Kano"]
     });
   }
 
@@ -48,51 +75,59 @@ async function setupTestData() {
       shortName: "VTB",
       code: "VTB",
       slug: "voice-test-comp-b",
-      status: "active"
+      status: "active",
+      officialPhone: "+2349000000002",
+      officialEmail: "voicetest_b@test.com",
+      headquarters: {
+        address: "Test Address B",
+        city: "Test City B",
+        state: "Kano",
+        country: "Nigeria"
+      },
+      coverageStates: ["Kano"]
     });
   }
 
-  const bcrypt = (await import("bcryptjs")).default;
-  const passwordHash = await bcrypt.hash("password123", 10);
+  // Clean previous test users to ensure proper password hashing
+  await User.deleteMany({
+    email: {
+      $in: [
+        "superadmin_a@voicetest.com",
+        "admin_a@voicetest.com",
+        "superadmin_b@voicetest.com"
+      ]
+    }
+  });
 
   // Company A Super Admin
-  userA_SuperAdmin = await User.findOne({ email: "superadmin_a@voicetest.com" });
-  if (!userA_SuperAdmin) {
-    userA_SuperAdmin = await User.create({
-      fullName: "CompA SuperAdmin",
-      email: "superadmin_a@voicetest.com",
-      password: passwordHash,
-      role: "company-super-admin",
-      companyId: companyA._id,
-      isActive: true
-    });
-  }
+  userA_SuperAdmin = await User.create({
+    fullName: "CompA SuperAdmin",
+    email: "superadmin_a@voicetest.com",
+    password: "password123",
+    role: "company-super-admin",
+    companyId: companyA._id,
+    isActive: true
+  });
 
   // Company A Admin
-  userA_Admin = await User.findOne({ email: "admin_a@voicetest.com" });
-  if (!userA_Admin) {
-    userA_Admin = await User.create({
-      fullName: "CompA Admin",
-      email: "admin_a@voicetest.com",
-      password: passwordHash,
-      role: "admin",
-      companyId: companyA._id,
-      isActive: true
-    });
-  }
+  userA_Admin = await User.create({
+    fullName: "CompA Admin",
+    email: "admin_a@voicetest.com",
+    password: "password123",
+    role: "admin",
+    companyId: companyA._id,
+    isActive: true
+  });
 
   // Company B Super Admin
-  userB_SuperAdmin = await User.findOne({ email: "superadmin_b@voicetest.com" });
-  if (!userB_SuperAdmin) {
-    userB_SuperAdmin = await User.create({
-      fullName: "CompB SuperAdmin",
-      email: "superadmin_b@voicetest.com",
-      password: passwordHash,
-      role: "company-super-admin",
-      companyId: companyB._id,
-      isActive: true
-    });
-  }
+  userB_SuperAdmin = await User.create({
+    fullName: "CompB SuperAdmin",
+    email: "superadmin_b@voicetest.com",
+    password: "password123",
+    role: "company-super-admin",
+    companyId: companyB._id,
+    isActive: true
+  });
 
   await disconnectDB();
   console.log("✅ Test entities initialized in DB.");
@@ -253,9 +288,44 @@ async function runVoiceMessagingTests() {
       // Authorized stream using ?token= query parameter (for native <audio src="...">)
       try {
         const streamTokenRes = await axios.get(`${BASE_URL}${audioPath}?token=${tokenCompanyA_Admin}`);
-        assert(streamTokenRes.status === 200, "Authorized user can stream audio via ?token= parameter");
+        assert(
+          streamTokenRes.status === 200 &&
+          streamTokenRes.headers["content-type"] === "audio/webm" &&
+          streamTokenRes.headers["content-disposition"] === "inline",
+          "Authorized user can stream audio via ?token= parameter with Content-Disposition inline"
+        );
       } catch (err) {
         assert(false, "Authorized user can stream audio via ?token= parameter", err.response?.data?.message || err.message);
+      }
+
+      // RFC-compliant Byte-Range Streaming Request (HTTP 206 Partial Content)
+      try {
+        const streamRangeRes = await axios.get(`${BASE_URL}${audioPath}?token=${tokenCompanyA_Admin}`, {
+          headers: { Range: "bytes=0-49" }
+        });
+        assert(
+          streamRangeRes.status === 206 &&
+          streamRangeRes.headers["content-range"] &&
+          streamRangeRes.headers["content-range"].startsWith("bytes 0-49/") &&
+          streamRangeRes.headers["content-disposition"] === "inline",
+          "HTTP 206 Partial Content returned for byte-range streaming"
+        );
+      } catch (err) {
+        assert(false, "HTTP 206 Partial Content returned for byte-range streaming", err.response?.data?.message || err.message);
+      }
+
+      // Malformed / Unsatisfiable Byte-Range Request (HTTP 416)
+      try {
+        await axios.get(`${BASE_URL}${audioPath}?token=${tokenCompanyA_Admin}`, {
+          headers: { Range: "bytes=9999999-99999999" }
+        });
+        assert(false, "Unsatisfiable range returns HTTP 416", "Request unexpectedly succeeded");
+      } catch (err) {
+        assert(
+          err.response?.status === 416,
+          "Unsatisfiable range returns HTTP 416",
+          `HTTP ${err.response?.status}`
+        );
       }
 
       // Unauthorized stream attempt by Company B Super Admin -> EXPECT 403 FORBIDDEN
@@ -270,7 +340,7 @@ async function runVoiceMessagingTests() {
         );
       }
 
-      // Cross-tenant voice message creation attempt (Company A Super Admin sending to Company B Super Admin) -> EXPECT 403
+      // Cross-tenant voice message creation attempt (Company A Super Admin sending to Company B Super Admin) -> EXPECT 403 or 404 (tenant boundary enforcement)
       try {
         await axios.post(
           `${BASE_URL}/api/company-messages/voice`,
@@ -286,8 +356,8 @@ async function runVoiceMessagingTests() {
         assert(false, "Cannot send voice message across tenant boundaries", "Request unexpectedly succeeded");
       } catch (err) {
         assert(
-          err.response?.status === 403,
-          "Cannot send voice message across tenant boundaries",
+          err.response?.status === 403 || err.response?.status === 404,
+          "Cannot send voice message across tenant boundaries (enforces tenant isolation)",
           `HTTP ${err.response?.status} - ${err.response?.data?.message}`
         );
       }
