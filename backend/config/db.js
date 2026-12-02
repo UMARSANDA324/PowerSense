@@ -1,3 +1,4 @@
+import { closeRedis } from "./redis.js";
 import mongoose from "mongoose";
 
 // Define required database name
@@ -108,10 +109,10 @@ const connectDB = async () => {
         const collections = await mongoose.connection.db.listCollections().toArray();
         console.log(`[MongoDB] Collections:`, collections.map(c => c.name));
         
-        // Check user count specifically
+        // Check user count specifically (sample diagnostic log only in non-production)
         const userCount = await mongoose.connection.db.collection('users').countDocuments();
         console.log(`[MongoDB] Users found: ${userCount}`);
-        if (userCount > 0) {
+        if (userCount > 0 && process.env.NODE_ENV !== 'production') {
           const sampleUser = await mongoose.connection.db.collection('users').findOne({}, { projection: { email: 1, fullName: 1 } });
           console.log(`[MongoDB] Sample user:`, sampleUser);
         }
@@ -190,7 +191,7 @@ mongoose.connection.on('reconnected', () => {
 // Handle process termination gracefully
 const handleShutdown = async (signal) => {
   console.log(`\n[MongoDB] ${signal} received, shutting down gracefully...`);
-  await disconnectDB();
+  await Promise.allSettled([disconnectDB(), closeRedis()]);
   process.exit(0);
 };
 

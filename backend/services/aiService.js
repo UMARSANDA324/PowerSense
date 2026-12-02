@@ -145,10 +145,11 @@ const resolveLocationFromContext = async (userInput, userContext = {}) => {
   try {
     // Extract location mention from user input
     const words = userInput.toLowerCase().split(/\s+/);
+    const stateContext = userContext.stateName || userContext.state || null;
     
     for (const word of words) {
       // Try to resolve as location
-      const resolved = await LocationEngine.resolveLocation(word, "Kano");
+      const resolved = await LocationEngine.resolveLocation(word, stateContext);
       if (resolved) {
         return {
           type: resolved.type,
@@ -161,7 +162,7 @@ const resolveLocationFromContext = async (userInput, userContext = {}) => {
     // Try multi-word phrases
     const phrases = userInput.match(/\b[\w\s]{3,30}\b/g) || [];
     for (const phrase of phrases) {
-      const resolved = await LocationEngine.resolveLocation(phrase.trim(), "Kano");
+      const resolved = await LocationEngine.resolveLocation(phrase.trim(), stateContext);
       if (resolved) {
         return {
           type: resolved.type,
@@ -1135,11 +1136,33 @@ export const getAnalyticsDashboardData = async (opts = {}) => {
           ...activeOutageFeeders.map((feeder) => feeder?.toString()).filter(Boolean),
           ...offlineFeederIds.map((feeder) => feeder?.toString()).filter(Boolean)
         ]);
-        const activeOutagesCount = activeOutageFeederIds.size;
+        const currentlyActiveOutagesCount = activeOutageFeederIds.size;
 
         const startOfToday = new Date();
         startOfToday.setHours(0, 0, 0, 0);
+        const endOfToday = new Date();
+        endOfToday.setHours(23, 59, 59, 999);
         const reportsTodayCount = recentReports.filter((report) => new Date(report.createdAt) >= startOfToday).length;
+
+        // Authoritative Outages Today metric from persisted PowerLog operational events
+        const outageLogQuery = {
+          timestamp: { $gte: startOfToday, $lte: endOfToday },
+          status: "off"
+        };
+        if (opts.user?.companyId && opts.user?.role !== "platform-owner") {
+          outageLogQuery.companyId = opts.user.companyId;
+        }
+        if (hasFeederFilter && feederObjectIdFilter.feeder) {
+          outageLogQuery.feeder = feederObjectIdFilter.feeder;
+        } else if (hasFeederFilter && feederNameFilter.feeder) {
+          outageLogQuery.$or = [
+            { feederName: feederNameFilter.feeder },
+            ...(feederNameFilter.feeder.match(/^[0-9a-fA-F]{24}$/) ? [{ feeder: feederNameFilter.feeder }] : [])
+          ];
+        }
+
+        const outagesTodayCount = await PowerLog.countDocuments(outageLogQuery);
+        const activeOutagesCount = outagesTodayCount;
 
         // Create a map of feeder IDs to feeder data
         const feedersMap = {};
@@ -1324,7 +1347,9 @@ export const getAnalyticsDashboardData = async (opts = {}) => {
           range,
           periodStart: periodStart.toISOString(),
           periodEnd: periodEnd.toISOString(),
+          outagesTodayCount,
           activeOutagesCount,
+          currentlyActiveOutagesCount,
           recentReportsCount: reportsTodayCount,
           feederHealth: feederHealthArr,
           globalRiskScore,
@@ -1402,4 +1427,8 @@ export const getAnalyticsDashboardData = async (opts = {}) => {
   }
 };
 
-export default { analyzeReportWithAI, chatAssistant, getAnalyticsDashboardData };
+export const clearAnalyticsCache = () => {
+  analyticsSnapshotCache.clear();
+};
+
+export default { analyzeReportWithAI, chatAssistant, getAnalyticsDashboardData, clearAnalyticsCache };

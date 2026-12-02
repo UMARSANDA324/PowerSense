@@ -9,12 +9,20 @@ node_modules/
 backend/.env
 backend/.env.*
 !backend/.env.example
+frontend/.env
+frontend/.env.local
+frontend/.env.*.local
+*.pem
+*.key
+*.p12
 
 # Build & distribution outputs
 dist/
 dist-ssr/
 build/
 coverage/
+.vite/
+frontend/.vite/
 
 # Uploads and temporary data
 uploads/

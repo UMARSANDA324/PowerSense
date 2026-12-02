@@ -7,6 +7,7 @@ import socket from "./services/socket";
 import { useAuth } from "./context/AuthContext";
 import { DashboardProvider } from "./context/DashboardProvider";
 import { requestNotificationPermission, onMessageListener } from "./services/firebaseMessaging";
+import { queryClient } from "./queryClient";
 
 function App() {
   const { user } = useAuth();
@@ -60,14 +61,25 @@ function App() {
 
       const handlePowerStatusUpdated = (data) => {
         console.log("Power status updated in grid:", data);
+        // Synchronize TanStack Query cache across all pages
+        queryClient.invalidateQueries({ queryKey: ["powerStatus"] });
+        queryClient.invalidateQueries({ queryKey: ["allPowerStatus"] });
+        queryClient.invalidateQueries({ queryKey: ["adminStats"] });
+        queryClient.invalidateQueries({ queryKey: ["injectionSubstations"] });
+      };
+
+      const handlePredictionsUpdated = () => {
+        queryClient.invalidateQueries({ queryKey: ["predictions"] });
       };
 
       socket.on("newNotification", handleNewNotification);
       socket.on("powerStatusUpdated", handlePowerStatusUpdated);
+      socket.on("predictions:updated", handlePredictionsUpdated);
 
       return () => {
         socket.off("newNotification", handleNewNotification);
         socket.off("powerStatusUpdated", handlePowerStatusUpdated);
+        socket.off("predictions:updated", handlePredictionsUpdated);
         if (unsubscribeFCM) unsubscribeFCM();
       };
     }

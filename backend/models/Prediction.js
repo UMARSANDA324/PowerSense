@@ -23,6 +23,7 @@ const PredictionSchema = new mongoose.Schema(
 PredictionSchema.plugin(tenantScopedSchema);
 
 PredictionSchema.index({ feeder: 1, createdAt: -1 });
+PredictionSchema.index({ companyId: 1, generatedAt: -1 });
 
 const Prediction = mongoose.model("Prediction", PredictionSchema);
 export default Prediction;

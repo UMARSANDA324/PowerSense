@@ -24,7 +24,7 @@ const feederSchema = new mongoose.Schema({
     wardIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "Ward" }],
     ward: { type: mongoose.Schema.Types.ObjectId, ref: "Ward" },
     lgaId: { type: mongoose.Schema.Types.ObjectId, ref: "LGA" },
-    source: { type: String, default: "KEDCO" },
+    source: { type: String, default: "system" },
     verificationStatus: { type: String, enum: ["Verified", "Unverified", "Uncertain"], default: "Unverified" },
     confidenceScore: { type: Number, min: 0, max: 100, default: 0 },
     status: { type: String, default: "active" },
@@ -46,5 +46,8 @@ feederSchema.index({ name: 1 });
 feederSchema.index({ band: 1 });
 feederSchema.index({ isActive: 1 });
 feederSchema.index({ injectionSubstationId: 1 });
+feederSchema.index({ companyId: 1, injectionSubstationId: 1, isActive: 1 });
+feederSchema.index({ companyId: 1, isActive: 1, name: 1 });
+feederSchema.index({ wards: 1 });
 
 export default mongoose.model("Feeder", feederSchema);

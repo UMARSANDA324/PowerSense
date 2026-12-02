@@ -1,3 +1,4 @@
+import cacheService, { buildTenantKey } from "../services/cacheService.js";
 import CompanyMessage from "../models/CompanyMessage.js";
 import User from "../models/UserModel.js";
 import Company from "../models/Company.js";
@@ -108,9 +109,43 @@ export const sendMessageController = async (req, res) => {
       messageType: "text"
     });
 
+    // If replying to a thread, automatically mark prior incoming messages in this thread as read for sender
+    if (parentId) {
+      const rootParent = await CompanyMessage.findById(parentId);
+      if (rootParent) {
+        const rootParentId = rootParent.parentId || rootParent._id;
+        await CompanyMessage.updateMany(
+          {
+            $or: [
+              { _id: rootParentId, recipient: senderId, isRead: false },
+              { parentId: rootParentId, recipient: senderId, isRead: false }
+            ]
+          },
+          {
+            $set: { isRead: true },
+            $push: { readBy: { userId: senderId, readAt: new Date() } }
+          }
+        );
+        await CompanyMessage.updateMany(
+          {
+            $or: [
+              { _id: rootParentId, recipientType: { $in: ["all_admins", "all_super_admins"] }, "readBy.userId": { $ne: senderId } },
+              { parentId: rootParentId, recipientType: { $in: ["all_admins", "all_super_admins"] }, "readBy.userId": { $ne: senderId } }
+            ]
+          },
+          {
+            $push: { readBy: { userId: senderId, readAt: new Date() } }
+          }
+        );
+        cacheService.del(buildTenantKey(companyId || "platform", "unread-messages", senderId.toString())).catch(() => {});
+        cacheService.delByPattern(buildTenantKey("*", "unread-messages", senderId.toString())).catch(() => {});
+      }
+    }
+
     const populated = await CompanyMessage.findById(message._id)
       .populate("sender", "fullName email role")
-      .populate("recipient", "fullName email role");
+      .populate("recipient", "fullName email role")
+      .populate("companyId", "name code");
 
     if (req.io) {
       if (recipientType === "all_super_admins") {
@@ -118,6 +153,13 @@ export const sendMessageController = async (req, res) => {
       } else if (companyId) {
         req.io.to(`company_${companyId}`).emit("company.message.created", populated);
       }
+    }
+
+    // Invalidate unread count cache for recipient or company
+    if (finalRecipient) {
+      cacheService.del(buildTenantKey(companyId || "platform", "unread-messages", finalRecipient.toString())).catch(() => {});
+    } else {
+      cacheService.delByPattern(buildTenantKey(companyId || "*", "unread-messages", "*")).catch(() => {});
     }
 
     res.status(201).json({
@@ -281,6 +323,39 @@ export const sendVoiceMessageController = async (req, res) => {
         audioMimeType: cleanMimeType,
         fileSize
       });
+
+      // If replying to a thread, automatically mark prior incoming messages in this thread as read for sender
+      if (parentId) {
+        const rootParent = await CompanyMessage.findById(parentId);
+        if (rootParent) {
+          const rootParentId = rootParent.parentId || rootParent._id;
+          await CompanyMessage.updateMany(
+            {
+              $or: [
+                { _id: rootParentId, recipient: senderId, isRead: false },
+                { parentId: rootParentId, recipient: senderId, isRead: false }
+              ]
+            },
+            {
+              $set: { isRead: true },
+              $push: { readBy: { userId: senderId, readAt: new Date() } }
+            }
+          );
+          await CompanyMessage.updateMany(
+            {
+              $or: [
+                { _id: rootParentId, recipientType: { $in: ["all_admins", "all_super_admins"] }, "readBy.userId": { $ne: senderId } },
+                { parentId: rootParentId, recipientType: { $in: ["all_admins", "all_super_admins"] }, "readBy.userId": { $ne: senderId } }
+              ]
+            },
+            {
+              $push: { readBy: { userId: senderId, readAt: new Date() } }
+            }
+          );
+          cacheService.del(buildTenantKey(companyId || "platform", "unread-messages", senderId.toString())).catch(() => {});
+          cacheService.delByPattern(buildTenantKey("*", "unread-messages", senderId.toString())).catch(() => {});
+        }
+      }
     } catch (dbError) {
       if (fs.existsSync(filePath)) {
         try { fs.unlinkSync(filePath); } catch (_) {}
@@ -290,7 +365,8 @@ export const sendVoiceMessageController = async (req, res) => {
 
     const populated = await CompanyMessage.findById(message._id)
       .populate("sender", "fullName email role")
-      .populate("recipient", "fullName email role");
+      .populate("recipient", "fullName email role")
+      .populate("companyId", "name code");
 
     if (req.io) {
       if (recipientType === "all_super_admins") {
@@ -298,6 +374,13 @@ export const sendVoiceMessageController = async (req, res) => {
       } else if (companyId) {
         req.io.to(`company_${companyId}`).emit("company.message.created", populated);
       }
+    }
+
+    // Invalidate unread count cache for recipient or company
+    if (finalRecipient) {
+      cacheService.del(buildTenantKey(companyId || "platform", "unread-messages", finalRecipient.toString())).catch(() => {});
+    } else {
+      cacheService.delByPattern(buildTenantKey(companyId || "*", "unread-messages", "*")).catch(() => {});
     }
 
     res.status(201).json({
@@ -318,6 +401,11 @@ export const sendVoiceMessageController = async (req, res) => {
  */
 export const getVoiceAudioStreamController = async (req, res) => {
   try {
+    // Ensure cross-origin media embedding headers are always present
+    res.setHeader("Access-Control-Allow-Origin", req.headers.origin || "*");
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+
     // 1. Authenticate user via header or query parameter
     let token = null;
     if (req.headers.authorization && req.headers.authorization.startsWith("Bearer ")) {
@@ -326,7 +414,7 @@ export const getVoiceAudioStreamController = async (req, res) => {
       token = req.query.token;
     }
 
-    if (!token) {
+    if (!token || token === "undefined" || token === "null") {
       return res.status(401).json({ success: false, message: "Authentication required to access audio resource" });
     }
 
@@ -352,35 +440,48 @@ export const getVoiceAudioStreamController = async (req, res) => {
     }
 
     // 3. Find message to check tenant isolation & recipient authorization
-    const message = await CompanyMessage.findOne({ audioUrl: { $regex: filename } });
+    // Escape filename for regex safety
+    const escapedFilename = filename.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const message = await CompanyMessage.findOne({
+      $or: [
+        { audioUrl: { $regex: escapedFilename } },
+        { audioUrl: `/api/company-messages/voice/audio/${filename}` }
+      ]
+    });
     if (!message) {
       return res.status(404).json({ success: false, message: "Message for audio resource not found" });
     }
 
+    const authUserIdStr = authUser._id.toString();
+    const senderIdStr = (message.sender?._id || message.sender)?.toString();
+    const recipientIdStr = (message.recipient?._id || message.recipient)?.toString();
+    const messageCompanyIdStr = (message.companyId?._id || message.companyId)?.toString();
+
     // Recipient / Broadcast Authorization Check
     if (message.recipientType === "all_super_admins") {
       const isAuthorizedRole = ["platform-owner", "super-admin", "company-super-admin"].includes(authUser.role);
-      const isSender = message.sender.toString() === authUser._id.toString();
+      const isSender = senderIdStr === authUserIdStr;
       if (!isAuthorizedRole && !isSender) {
         return res.status(403).json({ success: false, message: "Access denied: Message restricted to Super Admins" });
       }
     } else if (message.recipientType === "all_admins") {
       const userCompanyId = await getCompanyIdFromReqUser(authUser);
+      const userCompanyIdStr = userCompanyId?.toString();
       if (
         authUser.role !== "platform-owner" &&
-        (!userCompanyId || !message.companyId || message.companyId.toString() !== userCompanyId.toString())
+        (!userCompanyIdStr || !messageCompanyIdStr || messageCompanyIdStr !== userCompanyIdStr)
       ) {
         return res.status(403).json({ success: false, message: "Access denied: Tenant isolation restriction" });
       }
       const isAdmin = ["super-admin", "company-super-admin", "admin", "regional-admin", "platform-owner"].includes(authUser.role);
-      const isSender = message.sender.toString() === authUser._id.toString();
+      const isSender = senderIdStr === authUserIdStr;
       if (!isAdmin && !isSender) {
         return res.status(403).json({ success: false, message: "Access denied: Broadcast message restricted to company admins" });
       }
     } else {
       // Direct message
-      const isSender = message.sender.toString() === authUser._id.toString();
-      const isRecipient = message.recipient && message.recipient.toString() === authUser._id.toString();
+      const isSender = senderIdStr === authUserIdStr;
+      const isRecipient = recipientIdStr === authUserIdStr;
       const isPlatformOwner = authUser.role === "platform-owner";
 
       if (!isSender && !isRecipient && !isPlatformOwner) {
@@ -388,7 +489,7 @@ export const getVoiceAudioStreamController = async (req, res) => {
       }
     }
 
-    // 4. Stream Audio with Range support
+    // 4. Stream Audio with RFC-compliant Range support
     const stat = fs.statSync(filePath);
     const fileSize = stat.size;
     const mimeType = message.audioMimeType || "audio/webm";
@@ -397,7 +498,14 @@ export const getVoiceAudioStreamController = async (req, res) => {
     if (range) {
       const parts = range.replace(/bytes=/, "").split("-");
       const start = parseInt(parts[0], 10);
-      const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+      let end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+
+      // Validate range request
+      if (isNaN(start) || start >= fileSize || start < 0 || (parts[1] && isNaN(end)) || end >= fileSize || start > end) {
+        res.setHeader("Content-Range", `bytes */${fileSize}`);
+        return res.status(416).json({ success: false, message: "Requested range not satisfiable" });
+      }
+
       const chunksize = end - start + 1;
       const file = fs.createReadStream(filePath, { start, end });
       const head = {
@@ -405,23 +513,46 @@ export const getVoiceAudioStreamController = async (req, res) => {
         "Accept-Ranges": "bytes",
         "Content-Length": chunksize,
         "Content-Type": mimeType,
-        "Cache-Control": "private, max-age=3600"
+        "Content-Disposition": "inline",
+        "Cache-Control": "private, max-age=3600",
+        "Cross-Origin-Resource-Policy": "cross-origin",
+        "Access-Control-Allow-Origin": req.headers.origin || "*"
       };
+
+      file.on("error", (streamErr) => {
+        console.error("[CompanyMessage] Audio stream error:", streamErr);
+        if (!res.headersSent) {
+          res.status(500).json({ success: false, message: "Stream reading error" });
+        }
+      });
+
       res.writeHead(206, head);
       file.pipe(res);
     } else {
       const head = {
         "Content-Length": fileSize,
         "Content-Type": mimeType,
+        "Content-Disposition": "inline",
         "Accept-Ranges": "bytes",
-        "Cache-Control": "private, max-age=3600"
+        "Cache-Control": "private, max-age=3600",
+        "Cross-Origin-Resource-Policy": "cross-origin",
+        "Access-Control-Allow-Origin": req.headers.origin || "*"
       };
       res.writeHead(200, head);
-      fs.createReadStream(filePath).pipe(res);
+      const stream = fs.createReadStream(filePath);
+      stream.on("error", (streamErr) => {
+        console.error("[CompanyMessage] Audio stream error:", streamErr);
+        if (!res.headersSent) {
+          res.status(500).json({ success: false, message: "Stream reading error" });
+        }
+      });
+      stream.pipe(res);
     }
   } catch (error) {
     console.error("[CompanyMessage] Error serving audio stream:", error);
-    res.status(500).json({ success: false, message: "Failed to stream audio file" });
+    if (!res.headersSent) {
+      res.status(500).json({ success: false, message: "Failed to stream audio file" });
+    }
   }
 };
 
@@ -481,6 +612,7 @@ export const getConversationsController = async (req, res) => {
       .limit(parseInt(limit))
       .populate("sender", "fullName email role")
       .populate("recipient", "fullName email role")
+      .populate("companyId", "name code")
       .lean();
 
     res.status(200).json({
@@ -508,17 +640,55 @@ export const markAsReadController = async (req, res) => {
       return res.status(404).json({ success: false, message: "Message not found" });
     }
 
-    if (message.recipientType === "all_admins" || message.recipientType === "all_super_admins") {
-      const alreadyRead = message.readBy.some(r => r.userId.toString() === userId.toString());
-      if (!alreadyRead) {
+    const rootParentId = message.parentId || message._id;
+
+    // 1. Mark target message if direct and incoming to userId
+    if (message.recipient?.toString() === userId.toString() && !message.isRead) {
+      message.isRead = true;
+      if (!message.readBy.some(r => r.userId?.toString() === userId.toString())) {
+        message.readBy.push({ userId, readAt: new Date() });
+      }
+      await message.save();
+    } else if (message.recipientType === "all_admins" || message.recipientType === "all_super_admins") {
+      if (!message.readBy.some(r => r.userId?.toString() === userId.toString())) {
         message.readBy.push({ userId, readAt: new Date() });
         await message.save();
       }
-    } else {
-      if (message.recipient?.toString() === userId.toString()) {
-        message.isRead = true;
-        await message.save();
+    }
+
+    // 2. Also mark all incoming replies/messages in this thread addressed to userId as read
+    await CompanyMessage.updateMany(
+      {
+        $or: [
+          { _id: rootParentId, recipient: userId, isRead: false },
+          { parentId: rootParentId, recipient: userId, isRead: false }
+        ]
+      },
+      {
+        $set: { isRead: true },
+        $push: { readBy: { userId, readAt: new Date() } }
       }
+    );
+
+    // 3. Also mark any broadcast messages in this thread as read for userId
+    await CompanyMessage.updateMany(
+      {
+        $or: [
+          { _id: rootParentId, recipientType: { $in: ["all_admins", "all_super_admins"] }, "readBy.userId": { $ne: userId } },
+          { parentId: rootParentId, recipientType: { $in: ["all_admins", "all_super_admins"] }, "readBy.userId": { $ne: userId } }
+        ]
+      },
+      {
+        $push: { readBy: { userId, readAt: new Date() } }
+      }
+    );
+
+    const companyId = await getCompanyIdFromReqUser(req.user);
+    cacheService.del(buildTenantKey(companyId || "platform", "unread-messages", userId.toString())).catch(() => {});
+    cacheService.delByPattern(buildTenantKey("*", "unread-messages", userId.toString())).catch(() => {});
+
+    if (req.io) {
+      req.io.to(`user_${userId}`).emit("unreadCountUpdated", { userId });
     }
 
     res.status(200).json({ success: true, message: "Marked as read" });
@@ -538,9 +708,16 @@ export const getUnreadCountController = async (req, res) => {
     const userId = req.user._id;
     const userRole = req.user.role;
     const companyId = await getCompanyIdFromReqUser(req.user);
+    const cacheKey = buildTenantKey(companyId || "platform", "unread-messages", userId.toString());
+
+    const cached = await cacheService.get(cacheKey);
+    if (cached !== null && cached !== undefined) {
+      return res.status(200).json(cached);
+    }
 
     const directUnread = await CompanyMessage.countDocuments({
       recipient: userId,
+      sender: { $ne: userId },
       isRead: false
     });
 
@@ -569,10 +746,13 @@ export const getUnreadCountController = async (req, res) => {
       });
     }
 
-    res.status(200).json({
+    const payload = {
       success: true,
       count: directUnread + broadcastUnread
-    });
+    };
+
+    cacheService.set(cacheKey, payload, 10).catch(() => {});
+    res.status(200).json(payload);
   } catch (error) {
     console.error("[CompanyMessage] Error getting unread count:", error);
     res.status(500).json({ success: false, message: error.message || "Failed to get unread count" });

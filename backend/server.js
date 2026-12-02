@@ -1,3 +1,5 @@
+import { initRedis, isRedisConnected } from "./config/redis.js";
+import { getMetrics as getCacheMetrics } from "./services/cacheService.js";
 
 import dotenv from "dotenv";
 import fs from "fs";
@@ -7,14 +9,22 @@ import { fileURLToPath } from "url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Explicitly load .env from project root (not backend directory)
-const envPath = path.resolve(__dirname, "../.env");
-dotenv.config({ path: envPath });
+// Primary: Load backend/.env as the single source of truth for backend services
+const backendEnvPath = path.resolve(__dirname, "./.env");
+if (fs.existsSync(backendEnvPath)) {
+  dotenv.config({ path: backendEnvPath, quiet: true });
+}
+
+// Fallback: Load root .env for shared environment variables without overriding backend/.env
+const rootEnvPath = path.resolve(__dirname, "../.env");
+if (fs.existsSync(rootEnvPath)) {
+  dotenv.config({ path: rootEnvPath, quiet: true });
+}
 
 // Platform Owner Environment Debug
 console.log('\nPlatform Owner Environment Check');
 console.log('Loaded .env:');
-console.log(envPath);
+console.log(backendEnvPath);
 console.log('');
 console.log(`PLATFORM_OWNER_NAME ..... ${process.env.PLATFORM_OWNER_NAME ? 'FOUND' : 'MISSING'}`);
 console.log(`PLATFORM_OWNER_EMAIL .... ${process.env.PLATFORM_OWNER_EMAIL ? 'FOUND' : 'MISSING'}`);
@@ -57,7 +67,9 @@ import { operationalScopeMiddleware } from "./services/operationalScope.js";
 import { runBootstrap } from "./services/bootstrapService.js";
 import { softProtect } from "./middleware/authMiddleware.js";
 import jwt from "jsonwebtoken";
+import mongoose from "mongoose";
 import User from "./models/UserModel.js";
+import Company from "./models/Company.js";
 import { setPlatformSocketServer } from "./services/platformEventDispatcher.js";
 
 // --- Enterprise Infrastructure ---
@@ -94,22 +106,23 @@ app.use((req, res, next) => {
 });
 
 // --- Build allowed origins list ---
-// FRONTEND_URL can be a comma-separated list of origins for flexibility
-// e.g. "https://nikola.onrender.com,http://localhost:5173"
 const getAllowedOrigins = () => {
-  const raw = process.env.FRONTEND_URL || "http://localhost:5173";
-  const origins = raw.split(",").map((url) => url.trim()).filter(Boolean);
+  const raw = [process.env.FRONTEND_URL, process.env.CORS_ORIGINS]
+    .filter(Boolean)
+    .join(",");
+  const origins = raw
+    .split(",")
+    .map((url) => url.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
 
   const productionOrigins = [
-    "https://nikola.onrender.com",
-    "http://localhost:5173",
-    "http://localhost:3000",
-    "http://127.0.0.1:5173",
-    "http://127.0.0.1:3000"
+    "https://nikola.name.ng",
+    "https://www.nikola.name.ng",
+    "https://nikola.onrender.com"
   ];
 
   productionOrigins.forEach((origin) => {
-    const normalized = origin.replace(/\/$/, "");
+    const normalized = origin.replace(/\/+$/, "");
     if (!origins.includes(normalized)) {
       origins.push(normalized);
     }
@@ -123,18 +136,13 @@ console.log(`[Nikola] CORS allowed origins: ${allowedOrigins.join(", ")}`);
 
 const corsOptions = {
   origin: (origin, callback) => {
-    // In development, allow everything for debugging
     if (process.env.NODE_ENV !== "production") {
       return callback(null, true);
     }
-
-    // Allow requests with no origin (e.g., Postman, mobile apps, server-to-server)
     if (!origin) return callback(null, true);
-
     if (allowedOrigins.includes(origin)) {
       return callback(null, true);
     }
-
     console.warn(`[Nikola] CORS blocked request from: ${origin}`);
     callback(null, false);
   },
@@ -150,11 +158,15 @@ io.use(async (socket, next) => {
   try {
     const token = socket.handshake.auth?.token;
     if (!token) return next(new Error("Authentication required"));
-
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
     const user = await User.findById(decoded.id).select("-password");
     if (!user || !user.isActive) return next(new Error("Socket user unavailable"));
-
+    if (user.role !== "platform-owner" && user.companyId) {
+      const company = await Company.findById(user.companyId).select("status");
+      if (company && ["suspended", "archived"].includes(company.status)) {
+        return next(new Error("Company access unavailable"));
+      }
+    }
     socket.user = user;
     next();
   } catch (error) {
@@ -163,21 +175,19 @@ io.use(async (socket, next) => {
 });
 
 // --- Middleware stack ---
-app.use(helmet({ contentSecurityPolicy: false }));
+app.use(helmet({
+  contentSecurityPolicy: false,
+  crossOriginResourcePolicy: { policy: "cross-origin" },
+  crossOriginEmbedderPolicy: false
+}));
 app.use(compression());
 app.use(morgan(process.env.NODE_ENV === "production" ? "combined" : "dev"));
-// Body parsers — MUST be before routes for JSON/form data to be parsed
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
-// Catch JSON parsing syntax errors immediately
 app.use((err, req, res, next) => {
   if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
     console.error(`[Nikola] Invalid JSON payload from ${req.ip}:`, err.message);
-    return res.status(400).json({
-      success: false,
-      message: "Invalid JSON format in request body",
-      error: err.message
-    });
+    return res.status(400).json({ success: false, message: "Invalid JSON format in request body", error: err.message });
   }
   next(err);
 });
@@ -198,30 +208,30 @@ if (process.env.NODE_ENV === "production") {
   console.log("[Nikola] Development mode: API rate limiting disabled for local debugging.");
 }
 
-// --- Attach Socket.io to request ---
 app.use((req, res, next) => {
   req.io = io;
   next();
 });
 
-// --- Tenant Middleware (non-breaking) ---
-// This middleware quietly resolves tenant context without changing existing behavior
 app.use(softProtect);
 app.use(softTenantMiddleware);
-
-// --- Runtime Context Middleware (non-breaking) ---
-// This middleware resolves runtime context (user, role, permissions, scope) for each request
-// It provides centralized access to context information throughout the request lifecycle
 app.use(runtimeContextMiddleware);
-
-// --- Operational Scope Middleware (non-breaking) ---
-// This middleware resolves operational scope (what infrastructure user can operate) for each request
-// It provides centralized access to operational scope for power control and infrastructure operations
 app.use(operationalScopeMiddleware);
 
-// --- Health Check endpoint (useful for Render health checks) ---
 app.get("/health", (req, res) => {
-  res.status(200).json({ status: "ok", environment: process.env.NODE_ENV });
+  const cacheMetrics = getCacheMetrics();
+  res.status(200).json({
+    status: "ok",
+    environment: process.env.NODE_ENV,
+    database: {
+      connected: mongoose.connection.readyState === 1
+    },
+    redis: {
+      connected: isRedisConnected(),
+      configured: Boolean(process.env.REDIS_URL),
+      metrics: cacheMetrics
+    }
+  });
 });
 
 // --- API Routes ---
@@ -242,21 +252,14 @@ app.use("/api/company-messages", companyMessageRoutes);
 app.use("/api/feature-flags", featureFlagRoutes);
 app.use("/api/referral", referralRoutes);
 
-// --- Production: Serve SPA Frontend Build (single-service mode) ---
-// Note: This block only runs if NODE_ENV=production AND the frontend/dist folder exists.
+// --- Production: Serve SPA Frontend Build ---
 if (process.env.NODE_ENV === "production") {
   const frontendPath = path.join(__dirname, "../frontend/dist");
-
-  // Check if the directory exists before attempting to serve it
   if (fs.existsSync(frontendPath)) {
     console.log(`[Nikola] Serving static frontend from: ${frontendPath}`);
     app.use(express.static(frontendPath));
-
-    // All non-API routes return the React app
     app.get("*path", (req, res, next) => {
-      // If the request is for an API route that wasn't matched above, let it pass to 404 handler
       if (req.path.startsWith("/api/")) return next();
-
       const indexPath = path.resolve(frontendPath, "index.html");
       if (fs.existsSync(indexPath)) {
         res.sendFile(indexPath);
@@ -265,13 +268,9 @@ if (process.env.NODE_ENV === "production") {
       }
     });
   } else {
-    console.warn("[Nikola] Production mode active but /frontend/dist not found. " +
-      "Ensure frontend is built before starting backend or that services are separate.");
+    console.warn("[Nikola] Production mode active but /frontend/dist not found.");
     app.get("/", (req, res) => {
-      res.status(200).json({
-        message: "Nikola API is active. Frontend build missing.",
-        note: "If this is a separate service deployment, this is expected."
-      });
+      res.status(200).json({ message: "Nikola API is active. Frontend build missing.", note: "If this is a separate service deployment, this is expected." });
     });
   }
 } else {
@@ -280,14 +279,13 @@ if (process.env.NODE_ENV === "production") {
   });
 }
 
-// --- Error handling (must be after routes) ---
+// --- Error handling ---
 app.use(notFound);
 app.use(errorHandler);
 
 // --- Socket.io real-time events ---
 io.on("connection", (socket) => {
   console.log(`[Socket] Client connected: ${socket.id}`);
-
   const user = socket.user;
   socket.join(`user_${user._id}`);
   socket.join(`role_${user.role}`);
@@ -297,35 +295,32 @@ io.on("connection", (socket) => {
   if (user.state) socket.join(`state_${user.state}`);
   if (user.feeder) socket.join(`feeder_${user.feeder}`);
   (user.assignedFeeders || []).forEach((feeder) => socket.join(`feeder_${feeder}`));
-
-  // Keep the legacy event for clients that still signal readiness; room membership is server-derived.
   socket.on("join", () => {});
-
   socket.on("disconnect", () => {
     console.log(`[Socket] Client disconnected: ${socket.id}`);
   });
 });
 
 // --- Initialize Application ---
-const initializeApp = async () => {
+
+/**
+ * Run post-DB-connection setup tasks (seeding, bootstrap, schedulers).
+ */
+let _postDbSetupDone = false;
+const runPostDbSetup = async () => {
+  if (_postDbSetupDone) return;
+  _postDbSetupDone = true;
+
   try {
-    // Step 1: Connect to MongoDB first
-    console.log('[Nikola] Initializing application...');
-    await connectDB();
-    
-    // Step 2: Verify database and seed if needed
     await verifyDatabase();
-    
-    // Only seed in development or if explicitly enabled
+
     if (process.env.NODE_ENV === "development" || process.env.SEED_DATABASE === "true") {
       await seedDatabase();
     }
-    
-    // Seed default company and global geography for enterprise compatibility
+
     await seedDefaultCompany();
     await seedDefaultGeography();
-    
-    // Step 2.5: Bootstrap Platform Owner (non-breaking)
+
     try {
       const bootstrapResult = await runBootstrap();
       if (bootstrapResult.success) {
@@ -335,10 +330,8 @@ const initializeApp = async () => {
       }
     } catch (err) {
       console.error('[Nikola] Platform bootstrap failed (non-critical):', err.message);
-      // Bootstrap failure should not prevent server startup
     }
-    
-    // Step 3: Start prediction scheduler after DB connection
+
     const enablePredictions = process.env.ENABLE_PREDICTIONS === "true" || process.env.NODE_ENV !== "production";
     if (enablePredictions) {
       try {
@@ -349,35 +342,53 @@ const initializeApp = async () => {
       }
     }
 
-    // Step 3.5: Start reminder scheduler
     try {
       startReminderScheduler(io);
       console.log("[Nikola] Reminder scheduler started.");
     } catch (err) {
       console.error("[Nikola] Failed to start reminder scheduler:", err.message);
     }
-    
-    // Step 4: Start HTTP server
-    const requestedPort = Number.parseInt(process.env.PORT || "5002", 10);
-    const PORT = Number.isInteger(requestedPort) && requestedPort > 0 ? requestedPort : 5002;
-    console.log(`[Nikola] Resolved runtime port: ${PORT} (env PORT=${process.env.PORT || "<unset>"})`);
-    httpServer.listen(PORT, () => {
-      console.log(`[Nikola] ✅ Server running on port ${PORT} in ${process.env.NODE_ENV || "development"} mode`);
-      console.log(`[Nikola] Process ID: ${process.pid}`);
-    }).on('error', (err) => {
-      if (err.code === 'EADDRINUSE') {
-        console.error(`[Nikola] FATAL: Port ${PORT} is already in use.`);
-        console.error(`[Nikola] Please kill the process using port ${PORT} and restart.`);
-        process.exit(1);
-      } else {
-        console.error(`[Nikola] Server error:`, err);
-      }
-    });
-    
-  } catch (error) {
-    console.error('[Nikola] FATAL: Application initialization failed:', error.message);
-    process.exit(1);
+  } catch (err) {
+    _postDbSetupDone = false;
+    console.error('[Nikola] Post-DB setup failed:', err.message);
   }
+};
+
+const initializeApp = async () => {
+  // Step 1: Start HTTP server immediately so port 5002 is always open.
+  // This prevents ERR_CONNECTION_REFUSED in the browser while DB is connecting/retrying.
+  const requestedPort = Number.parseInt(process.env.PORT || "5002", 10);
+  const PORT = Number.isInteger(requestedPort) && requestedPort > 0 ? requestedPort : 5002;
+  console.log(`[Nikola] Resolved runtime port: ${PORT} (env PORT=${process.env.PORT || "<unset>"})`);
+
+  initRedis().catch((err) => console.warn('[Nikola] Redis init non-blocking warning:', err.message));
+
+  httpServer.listen(PORT, () => {
+    console.log(`[Nikola] ✅ Server running on port ${PORT} in ${process.env.NODE_ENV || "development"} mode`);
+    console.log(`[Nikola] Process ID: ${process.pid}`);
+  }).on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`[Nikola] FATAL: Port ${PORT} is already in use.`);
+      process.exit(1);
+    } else {
+      console.error(`[Nikola] Server error:`, err);
+    }
+  });
+
+  // Step 2: Connect to MongoDB in background; retry on failure without crashing.
+  const tryConnect = async () => {
+    try {
+      console.log('[Nikola] Initializing application...');
+      await connectDB();
+      await runPostDbSetup();
+    } catch (error) {
+      console.error('[Nikola] MongoDB connection failed:', error.message);
+      console.warn('[Nikola] Retrying DB connection in 5 seconds...');
+      setTimeout(tryConnect, 5000);
+    }
+  };
+
+  tryConnect();
 };
 
 // Start the application

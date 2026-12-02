@@ -64,6 +64,9 @@ reportSchema.index({ state: 1 });
 reportSchema.index({ lga: 1 });
 reportSchema.index({ ward: 1 });
 reportSchema.index({ feeder: 1 });
+reportSchema.index({ status: 1, feeder: 1 });
+reportSchema.index({ companyId: 1, status: 1 });
+reportSchema.index({ companyId: 1, feeder: 1, status: 1 });
 reportSchema.index({ createdAt: -1 });
 reportSchema.index({ feeder: 1, createdAt: -1 });
 

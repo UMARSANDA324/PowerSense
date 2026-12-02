@@ -112,9 +112,10 @@ const MapPage = () => {
         debugLog("VALIDATION", `Invalid coordinates found: ${invalidCount}/${feederData.length}`);
         setFeeders(feederData);
 
+        let wardData = [];
         if (wardResult.status === "fulfilled" && Array.isArray(wardResult.value.data)) {
           const wards = wardResult.value.data;
-          const wardData = wards.map((ward) => {
+          wardData = wards.map((ward) => {
             const lat = ward.latitude ?? ward.coordinates?.latitude;
             const lng = ward.longitude ?? ward.coordinates?.longitude;
             const isValid = isValidCoordinate(lat, lng);
@@ -143,21 +144,12 @@ const MapPage = () => {
         debugLog("API", "Fetching community reports");
         let reportData = [];
         try {
-          const reportRes = await api.get("/reports/dev-list/all", {
-            timeout: 10000
-          });
-          reportData = reportRes.data?.reports || [];
+          const allReports = await getReports();
+          reportData = Array.isArray(allReports) ? allReports : [];
           debugLog("API", `Received ${reportData.length} reports`);
         } catch (reportError) {
-          debugLog("API", "dev-list/all failed, trying fallback", reportError.message);
-          try {
-            const allReports = await getReports();
-            reportData = Array.isArray(allReports) ? allReports : [];
-            debugLog("API", `Fallback received ${reportData.length} reports`);
-          } catch (fallbackError) {
-            debugLog("API", "Both report endpoints failed", fallbackError.message);
-            // Continue without reports - it's not critical
-          }
+          debugLog("API", "Report fetch failed", reportError.message);
+          // Continue without reports - it's not critical
         }
         setReports(reportData);
 
@@ -169,8 +161,8 @@ const MapPage = () => {
           totalFeeders: feederData.length,
           invalidCoordinates: invalidCount,
           totalMarkers: feederData.filter(f => isValidCoordinate(f.lat, f.lng)).length,
-          totalWards: (typeof wardData !== 'undefined' ? wardData.length : 0),
-          invalidWardCoordinates: (typeof wardData !== 'undefined' ? wardData.filter(w => !w.isCoordinateValid).length : 0)
+          totalWards: wardData.length,
+          invalidWardCoordinates: wardData.filter(w => !w.isCoordinateValid).length
         });
 
         // Validate that we have at least some data

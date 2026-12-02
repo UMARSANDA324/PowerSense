@@ -1,7 +1,8 @@
-import { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
+import { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useAuth } from "./AuthContext";
 import api from "../services/api";
 import socket from "../services/socket";
+import { queryClient } from "../queryClient";
 
 const DashboardContext = createContext(null);
 const DASHBOARD_REFRESH_COOLDOWN_MS = 30000;
@@ -17,7 +18,7 @@ export const DashboardProvider = ({ children }) => {
   const [powerStatus, setPowerStatus] = useState({
     status: "on",
     isActive: true,
-    lastUpdated: "Fetching...",
+    lastUpdated: null,
     expectedOutageTime: null,
     expectedRestoreTime: null,
     maintenanceStart: null,
@@ -46,7 +47,7 @@ export const DashboardProvider = ({ children }) => {
 
   useEffect(() => {
     setDashboardData(null);
-    setPowerStatus((current) => ({ ...current, lastUpdated: "Fetching..." }));
+    setPowerStatus((current) => ({ ...current, lastUpdated: null }));
     lastDashboardRefreshRef.current = 0;
     if (abortControllerRef.current) abortControllerRef.current.abort();
     if (dashboardAbortControllerRef.current) dashboardAbortControllerRef.current.abort();
@@ -78,7 +79,7 @@ export const DashboardProvider = ({ children }) => {
       }
       console.error("Dashboard: Failed to refresh power status:", error);
       setPowerError("Unable to reach the backend. Please check your connection.");
-      setPowerStatus((prev) => ({ ...prev, lastUpdated: "Error loading" }));
+      setPowerStatus((prev) => ({ ...prev, lastUpdated: null }));
     } finally {
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
@@ -169,8 +170,12 @@ export const DashboardProvider = ({ children }) => {
           ...update,
           status: update.status || (update.isActive ? "on" : "off"),
           isActive: update.isActive,
-          lastUpdated: "Just Now",
+          lastUpdated: update.lastUpdated || new Date().toISOString(),
+          updatedBy: update.updatedBy || prev.updatedBy,
         }));
+        // Synchronize TanStack Query cache
+        queryClient.invalidateQueries({ queryKey: ["powerStatus"] });
+        queryClient.invalidateQueries({ queryKey: ["allPowerStatus"] });
         // Power status should update instantly, while analytics refresh in the background.
         scheduleDashboardRefresh();
       }
@@ -198,7 +203,7 @@ export const DashboardProvider = ({ children }) => {
     };
   }, []);
 
-  const value = {
+  const value = useMemo(() => ({
     powerStatus,
     isLoading,
     powerError,
@@ -206,7 +211,7 @@ export const DashboardProvider = ({ children }) => {
     dashboardData,
     isDashboardLoading,
     refreshDashboardData,
-  };
+  }), [powerStatus, isLoading, powerError, refreshPowerStatus, dashboardData, isDashboardLoading, refreshDashboardData]);
 
   return (
     <DashboardContext.Provider value={value}>

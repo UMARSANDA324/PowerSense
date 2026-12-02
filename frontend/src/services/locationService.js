@@ -51,6 +51,11 @@ const locationService = {
         return response.data;
     },
 
+    getCountryDependencies: async (id) => {
+        const response = await api.get(`location/countries/${id}/dependencies`);
+        return response.data;
+    },
+
     createState: async (data) => {
         const response = await api.post("location/states", data);
         return response.data;
@@ -68,6 +73,11 @@ const locationService = {
 
     deleteState: async (id) => {
         const response = await api.delete(`location/states/${id}`);
+        return response.data;
+    },
+
+    getStateDependencies: async (id) => {
+        const response = await api.get(`location/states/${id}/dependencies`);
         return response.data;
     },
 

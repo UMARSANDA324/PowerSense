@@ -8,6 +8,7 @@ import LGA from "../models/Location/LGA.js";
 import State from "../models/Location/State.js";
 import mongoose from "mongoose";
 import { publishPlatformEvent } from "../services/platformEventDispatcher.js";
+import cacheService, { buildTenantKey } from "../services/cacheService.js";
 
 /**
  * Helper to check if a string is a valid MongoDB ObjectId
@@ -37,7 +38,9 @@ export const sendBulkNotifications = async ({
     isCustom = false
 }) => {
     try {
-        const users = await User.find({ _id: { $in: userIds } });
+        const users = await User.find({ _id: { $in: userIds } }).select(
+            "_id role notificationPreference email phone deviceTokens companyId"
+        );
 
         const notificationPromises = users.map(async (user) => {
             let preference = user.notificationPreference || "in-app";
@@ -57,14 +60,16 @@ export const sendBulkNotifications = async ({
                 ? `Litha Notification:\nWe would like to inform you that:\n${userMessage}`
                 : userMessage;
 
-            // Create notification record in database
+            const effectiveCompanyId = user.companyId || targetArea?.companyId || sender?.companyId;
+
+            // Create notification record in database with resolved tenant context
             const notification = await Notification.create({
                 user: user._id,
                 title: userTitle,
                 message: formattedMessage,
                 method: preference,
                 sender,
-                companyId: user.companyId,
+                companyId: effectiveCompanyId,
                 targetArea,
                 isCustom
             });
@@ -74,6 +79,10 @@ export const sendBulkNotifications = async ({
                 companyId: notification.companyId,
                 data: { notification: { _id: notification._id, title: notification.title, method: notification.method } }
             });
+
+            // Invalidate user-scoped notification Redis cache
+            const notifTenant = effectiveCompanyId ? effectiveCompanyId.toString() : "unscoped";
+            cacheService.delByPattern(buildTenantKey(notifTenant, "notifications", user._id.toString(), "*")).catch(() => {});
 
             // Handle real-time delivery via Socket.io
             if (io && (preference === "in-app" || preference === "email" || preference === "push")) {
@@ -135,10 +144,14 @@ export const notifyArea = async ({
     adminMessage,
     io,
     sender,
+    companyId,
     isCustom = false
 }) => {
     try {
         const query = {};
+        let effectiveCompanyId = companyId || null;
+        let resolvedFeederDoc = null;
+        let resolvedFeederName = null;
         
         // Resolve names if IDs are provided, as User model stores location names as strings
         if (state) {
@@ -170,25 +183,63 @@ export const notifyArea = async ({
         
         if (feeder) {
             if (isValidObjectId(feeder)) {
-                const feederDoc = await Feeder.findById(feeder).populate({
-                    path: 'wards',
-                    populate: {
-                        path: 'lga',
-                        populate: { path: 'state' }
+                resolvedFeederDoc = await Feeder.findById(feeder).select("_id name companyId").lean();
+                if (resolvedFeederDoc) {
+                    resolvedFeederName = resolvedFeederDoc.name;
+                    if (!effectiveCompanyId && resolvedFeederDoc.companyId) {
+                        effectiveCompanyId = resolvedFeederDoc.companyId;
                     }
-                });
-                if (feederDoc) {
-                    query.feeder = feederDoc.name;
-                    // Note: We don't restrict query.ward here because a feeder can cover multiple wards.
-                    // If we set query.ward = name, it would only find users in ONE of the wards.
-                    // By only setting query.feeder, we find all users linked to this feeder name.
                 }
             } else {
-                query.feeder = feeder;
+                resolvedFeederName = String(feeder).trim();
+                const feederFilter = { name: { $regex: new RegExp(`^${resolvedFeederName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") } };
+                if (effectiveCompanyId) feederFilter.companyId = effectiveCompanyId;
+                resolvedFeederDoc = await Feeder.findOne(feederFilter).select("_id name companyId").lean();
+                if (resolvedFeederDoc) {
+                    resolvedFeederName = resolvedFeederDoc.name;
+                    if (!effectiveCompanyId && resolvedFeederDoc.companyId) {
+                        effectiveCompanyId = resolvedFeederDoc.companyId;
+                    }
+                }
             }
         }
 
-        const users = await User.find(query).select("_id notificationPreference email phone deviceTokens");
+        // Enforce strict tenant isolation when companyId is known
+        if (effectiveCompanyId) {
+            query.companyId = effectiveCompanyId;
+        }
+
+        // Strict feeder-scoped recipient matching:
+        // - Regular users match by their registered feeder name (or assignedFeeders)
+        // - Admins / regional-admins match ONLY by their currently assignedFeeders
+        // - Super-admins within the same company receive company feeder updates
+        if (resolvedFeederName || resolvedFeederDoc) {
+            const feederRegex = resolvedFeederName
+                ? new RegExp(`^${resolvedFeederName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i")
+                : null;
+
+            const orBranches = [];
+            if (feederRegex) {
+                orBranches.push({ role: "user", feeder: feederRegex });
+            }
+            if (resolvedFeederDoc?._id) {
+                orBranches.push({
+                    role: { $in: ["admin", "regional-admin"] },
+                    assignedFeeders: resolvedFeederDoc._id
+                });
+            }
+            if (effectiveCompanyId) {
+                orBranches.push({
+                    role: { $in: ["super-admin", "company-super-admin"] },
+                    companyId: effectiveCompanyId
+                });
+            }
+            if (orBranches.length > 0) {
+                query.$or = orBranches;
+            }
+        }
+
+        const users = await User.find(query).select("_id notificationPreference email phone deviceTokens companyId");
         const userIds = users.map(u => u._id);
 
         if (userIds.length === 0) return [];
@@ -205,7 +256,8 @@ export const notifyArea = async ({
                 state: query.state || state, 
                 lga: query.lga || lga, 
                 ward: query.ward || ward, 
-                feeder: query.feeder || feeder 
+                feeder: resolvedFeederName || feeder,
+                companyId: effectiveCompanyId
             },
             isCustom
         });

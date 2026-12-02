@@ -3,7 +3,7 @@
  * 
  * Middleware for tenant isolation and context management.
  * This middleware determines the active company for each request
- * and provides tenant filtering capabilities.
+ * and provides tenant filtering capabilities. 
  * 
  * IMPORTANT: This middleware is designed to be non-breaking.
  * It quietly resolves tenant context without changing existing behavior.
@@ -52,7 +52,7 @@ export async function requireTenant(req, res, next) {
   try {
     const tenantContext = getTenantContext();
     
-    if (!tenantContext.getCompanyId() && !tenantContext.isPlatformOwnerUser()) {
+    if (!tenantContext.getCompanyId()) {
       return res.status(400).json({
         message: 'Tenant context not available',
         code: 'TENANT_NOT_RESOLVED'

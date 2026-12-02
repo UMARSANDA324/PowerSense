@@ -1,10 +1,9 @@
 import { NavLink } from "react-router-dom";
-import { Home, Gauge, AlertCircle, Clock, User } from "lucide-react";
+import { Home, AlertCircle, Clock, User } from "lucide-react";
 
 const BottomNav = () => {
   const navItems = [
     { path: "/", icon: <Home size={24} />, label: "Home" },
-    { path: "/all-status", icon: <Gauge size={24} />, label: "Status" },
     { path: "/report-issue", icon: <AlertCircle size={24} />, label: "Report" },
     { path: "/status", icon: <Clock size={24} />, label: "History" },
     { path: "/profile", icon: <User size={24} />, label: "Me" },
@@ -26,15 +25,15 @@ const BottomNav = () => {
             <span className="text-[10px] font-bold uppercase tracking-wider">
               {item.label}
             </span>
-            {/* Active Indicator Dot */}
-            <div className={`w-1 h-1 rounded-full bg-blue-600 transition-all duration-300 opacity-0 active-dot`} />
+            {/* Active Indicator Bar */}
+            <div className={`w-6 h-0.5 sm:h-1 rounded-full bg-blue-600 transition-all duration-300 opacity-0 active-bar`} />
           </NavLink>
         ))}
       </div>
       <style>{`
-        .active .active-dot {
+        .active .active-bar {
           opacity: 1 !important;
-          margin-top: 2px;
+          margin-top: 1px;
         }
       `}</style>
     </nav>

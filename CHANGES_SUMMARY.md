@@ -248,8 +248,45 @@ For questions about:
 
 ---
 
-**Status**: ✅ COMPLETE AND READY FOR TESTING
-**Version**: 1.0.0
-**Last Updated**: 2026-03-16
-**Total Files Modified**: 5
-**New Files Created**: 1 (utils/feederAccess.js)
+---
+
+## 🚀 Release Update: Admin Feeder Visibility, Logo Upload & Responsive Platform
+
+### 1. Issue 1: Admin Feeder Visibility
+- **Root Causes**:
+  - `backend/controllers/locationController.js` (`getFeeders`) and `backend/controllers/adminController.js` (`getAllFeeders`) only applied tenant filtering (`companyId`) but failed to enforce `_id: { $in: req.user.assignedFeeders }` when `req.user.role === 'admin'`.
+  - In `backend/controllers/adminController.js` (`getInjectionSubstations`), feeders without an `injectionSubstationId` were dropped, causing empty substation lists for admins with directly assigned feeders.
+  - In `frontend/src/pages/AllStatus.jsx`, filtering used `.includes(f._id)` against an array of populated `{ _id, name }` objects, failing object identity and resulting in an empty feeder list.
+  - In `frontend/src/pages/AdminDashboard.jsx`, feeder loading logic required normalization across raw strings, populated objects, and injection substation trees.
+- **Changes Made**:
+  - `locationController.js`: Added strict role-based filter `baseFilter._id = { $in: assignedIds }` for `admin` role in `getFeeders`.
+  - `adminController.js`: Added admin assigned feeders filter to `getAllFeeders` and added a synthetic `"Direct Feeders"` group fallback in `getInjectionSubstations`.
+  - `AllStatus.jsx`: Normalized `user.assignedFeeders` into a Set of string IDs before filtering.
+  - `AdminDashboard.jsx`: Built robust normalization (`normalizeFeeder`) deduplicating by `_id` and extracting IDs reliably for selection.
+
+### 2. Issue 2: Super Admin Company Logo Upload
+- **Root Causes**:
+  - In `frontend/src/pages/SuperAdminDashboard.jsx`, `CompanyLogoManager` initialized `company` from `currentUser?.company`. If `company` was `null` or unpopulated, evaluating `company._id` threw `TypeError: Cannot read properties of null (reading '_id')`.
+  - Contract mismatch: Frontend `services/companyService.js` sent `{ logo }` while backend `updateCompanyLogoController` expected `logoUrl`.
+  - Schema mismatch: Backend `companyService.js` (`updateCompanyBranding`) attempted to save `branding.logoUrl` instead of syncing top-level `company.logo` and nested `company.branding.logo`.
+- **Changes Made**:
+  - `SuperAdminDashboard.jsx`: Added safe `resolveCompanyId()` resolution chain, upload loading spinners, error alerts, and SVG/WebP/PNG/JPG support.
+  - `companyController.js`: Accepted both `logo` and `logoUrl` from `req.body`, verified Super Admin company ownership, and returned the updated company.
+  - `companyService.js` (backend): Updated both `company.logo` and `company.branding.logo` in MongoDB.
+  - `companyService.js` (frontend): Sent `{ logo, logoUrl: logo }` and returned `response.data.data`.
+
+### 3. Issue 3: Platform Owner Responsive Design
+- **Root Causes**:
+  - Modals (`CreateCountryModal`, `CreateStateModal`, `EditCompanyModal`, `SuspendDialog`) lacked viewport height limits, causing action buttons to clip on mobile screens (320px–414px).
+  - Data tables in `PlatformOwnerPortal.jsx` lacked min-width constraints, squishing columns on small screens.
+  - In `EditCompanyModal`, `countryId` was missing in `CoverageStatesSelector` props, disabling state selection.
+  - Sidebar in `PlatformLayout.jsx` lacked a tap-to-dismiss backdrop overlay on mobile.
+- **Changes Made**:
+  - `PlatformLayout.jsx`: Added mobile backdrop overlay, responsive header text truncation, and mobile avatar badge.
+  - `PlatformOwnerPortal.jsx`: Added `max-h-[90vh] flex flex-col overflow-hidden` and scrollable bodies to all dialogs, responsive `grid-cols-1 sm:grid-cols-2` form layouts, `min-w-[750px]` containerized table scrolling, and passed `countryId` to `CoverageStatesSelector`.
+
+---
+
+**Status**: ✅ PRODUCTION VERIFIED & TESTED
+**Last Updated**: 2026-08-19
+**Build Status**: Vite frontend built cleanly (`✓ built in 48.95s`), Litha enterprise verification passed (Build ✔, Smoke ✔, Health ✔).

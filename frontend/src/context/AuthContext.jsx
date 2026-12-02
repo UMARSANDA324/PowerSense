@@ -1,3 +1,4 @@
+import { queryClient } from "../queryClient";
 import { createContext, useContext, useState, useEffect } from "react";
 import { getCurrentUserFromApi } from "../services/authService";
 import { ROLES, isPlatformOwner as checkPlatformOwner, isSuperAdmin as checkSuperAdmin, isAdmin as checkAdmin, isUser as checkUser } from "../constants/roles";
@@ -34,6 +35,32 @@ export const AuthProvider = ({ children }) => {
     initAuth();
   }, []);
 
+  // Synchronize company logo updates across AuthContext state, localStorage, and TanStack Query
+  useEffect(() => {
+    const handleLogoUpdate = (e) => {
+      const nextLogo = e.detail?.logo ?? null;
+      const updatedCompany = e.detail?.company || null;
+      setUser((prev) => {
+        if (!prev) return prev;
+        const nextCompany = prev.company
+          ? { ...prev.company, ...(updatedCompany || {}), logo: nextLogo }
+          : updatedCompany
+          ? { ...updatedCompany, logo: nextLogo }
+          : prev.company;
+        const nextUser = { ...prev, company: nextCompany };
+        try {
+          localStorage.setItem("user", JSON.stringify(nextUser));
+        } catch (_) {}
+        return nextUser;
+      });
+      queryClient.invalidateQueries({ queryKey: ["company"] });
+      queryClient.invalidateQueries({ queryKey: ["provider"] });
+    };
+
+    window.addEventListener("company-logo-updated", handleLogoUpdate);
+    return () => window.removeEventListener("company-logo-updated", handleLogoUpdate);
+  }, []);
+
   // Development logger for platform context initialization (Task 11)
   useEffect(() => {
     if (!loading && user && checkPlatformOwner(user.role)) {
@@ -56,6 +83,7 @@ export const AuthProvider = ({ children }) => {
     localStorage.removeItem("token");
     localStorage.removeItem("user");
     sessionStorage.clear();
+    queryClient.clear();
     window.dispatchEvent(new Event("tenant-logout"));
   };
 

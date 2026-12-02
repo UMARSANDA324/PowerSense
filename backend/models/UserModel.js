@@ -134,6 +134,10 @@ const userSchema = new mongoose.Schema(
 
 userSchema.plugin(tenantScopedSchema);
 
+userSchema.index({ assignedFeeders: 1 });
+userSchema.index({ companyId: 1, role: 1 });
+userSchema.index({ companyId: 1, assignedFeeders: 1 });
+
 // Match user entered password to hashed password in database
 userSchema.methods.matchPassword = async function (enteredPassword) {
     return await bcrypt.compare(enteredPassword, this.password);

@@ -121,58 +121,36 @@ export const getTimeRemaining = (isoString) => {
  */
 export const formatLastUpdated = (isoString) => {
     try {
-        if (!isoString) return "";
+        if (!isoString) return "No update recorded";
         
         const date = new Date(isoString);
-        if (isNaN(date.getTime())) return "";
+        if (isNaN(date.getTime())) return "No update recorded";
         
         const now = new Date();
-        const diffMs = now - date;
-        const diffMins = Math.floor(diffMs / (1000 * 60));
-        
-        // Less than 1 minute
-        if (diffMins < 1) {
-            return "Just Now";
-        }
-        
-        // Format time part (e.g., "2:15 PM")
-        const timePart = date.toLocaleTimeString([], {
-            hour: "numeric",
-            minute: "2-digit",
-            hour12: true
-        });
-        
-        // Check if date is today
         const isToday = date.getDate() === now.getDate() &&
             date.getMonth() === now.getMonth() &&
             date.getFullYear() === now.getFullYear();
         
+        const timePart = date.toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: true
+        });
+        
         if (isToday) {
-            return `Today • ${timePart}`;
+            return timePart;
         }
         
-        // Check if date is yesterday
-        const yesterday = new Date(now);
-        yesterday.setDate(yesterday.getDate() - 1);
-        const isYesterday = date.getDate() === yesterday.getDate() &&
-            date.getMonth() === yesterday.getMonth() &&
-            date.getFullYear() === yesterday.getFullYear();
-        
-        if (isYesterday) {
-            return `Yesterday • ${timePart}`;
-        }
-        
-        // Older date: format like "13 Jul 2026 • 9:18 AM"
         const datePart = date.toLocaleDateString([], {
             year: "numeric",
             month: "short",
             day: "numeric"
         });
         
-        return `${datePart} • ${timePart}`;
+        return `${datePart}, ${timePart}`;
     } catch (error) {
         console.error("[DateConverter] Error formatting last updated:", error);
-        return "";
+        return "No update recorded";
     }
 };
 

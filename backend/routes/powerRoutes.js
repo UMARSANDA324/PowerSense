@@ -1,3 +1,4 @@
+import cacheService, { buildTenantKey, CACHE_TTLS } from "../services/cacheService.js";
 import express from "express";
 import mongoose from "mongoose";
 import axios from "axios";
@@ -52,27 +53,44 @@ const ELEVATED_ROLES = new Set(['super-admin', 'company-super-admin', 'regional-
 
 router.get("/all-status", protect, async (req, res) => {
     try {
+        const tenantId = req.user.companyId || (ELEVATED_ROLES.has(req.user.role) && req.user.role === 'platform-owner' ? 'platform' : 'unscoped');
+        const roleScope = req.user.role === 'admin' 
+            ? (req.user.assignedFeeders || []).map(f => (f?._id || f).toString()).sort().join(',') 
+            : (req.user.state || 'elevated');
+        const cacheKey = buildTenantKey(tenantId, "power", "all-status", req.user.role, roleScope || "all");
+
+        const cached = await cacheService.get(cacheKey);
+        if (cached) {
+            return res.json(cached);
+        }
+
         let query = {};
+
+        // Multi-tenant isolation: Platform Owner can view across tenants, all other roles are strictly tenant-scoped
+        if (req.user.role !== 'platform-owner' && req.user.companyId) {
+            query.companyId = req.user.companyId;
+        }
 
         if (!ELEVATED_ROLES.has(req.user.role)) {
             if (req.user.role === 'admin') {
-                query = { feeder: { $in: req.user.assignedFeeders || [] } };
+                query.feeder = { $in: req.user.assignedFeeders || [] };
             } else {
                 // User role: filter by state
                 if (!req.user.state) {
                     return res.json([]);
                 }
                 const feederIds = await getFeedersForState(req.user.state);
-                query = { feeder: { $in: feederIds } };
+                query.feeder = { $in: feederIds };
             }
         }
 
         const statuses = await PowerStatus.find(query)
-            .select('feeder status isActive lastUpdated updatedAt updatedBy')
+            .select('feeder status isActive lastUpdated updatedAt updatedBy companyId')
             .populate("feeder", "name latitude longitude")
             .populate("updatedBy", "fullName")
             .lean();
         
+        cacheService.set(cacheKey, statuses, CACHE_TTLS.POWER_ALL_STATUS).catch(() => {});
         res.json(statuses);
     } catch (error) {
         console.error("Error fetching all-status:", error);
@@ -84,49 +102,76 @@ router.get("/all-status", protect, async (req, res) => {
 router.get("/status", protect, async (req, res) => {
     const { feeder } = req.query;
     try {
+        const tenantId = req.user.companyId || (ELEVATED_ROLES.has(req.user.role) && req.user.role === 'platform-owner' ? 'platform' : 'unscoped');
+        const cacheKey = buildTenantKey(tenantId, "power", "status", req.user.role, feeder || "default");
+
+        const cached = await cacheService.get(cacheKey);
+        if (cached) {
+            return res.json(cached);
+        }
+
         let status;
         if (feeder) {
             let feederId = feeder;
             
             // If it's not a valid ObjectId, assume it's a name and look it up
             if (!mongoose.Types.ObjectId.isValid(feeder)) {
-                const foundFeeder = await Feeder.findOne({ name: feeder });
+                const feederQuery = { name: feeder };
+                if (req.user.role !== 'platform-owner' && req.user.companyId) {
+                    feederQuery.companyId = req.user.companyId;
+                }
+                const foundFeeder = await Feeder.findOne(feederQuery).select("_id").lean();
                 if (!foundFeeder) {
-                return res.json({
-                    isActive: true,
-                    lastUpdated: new Date().toISOString(),
-                    message: `Feeder "${feeder}" not found, showing default status`,
-                    estimatedNextOutage: "TBD"
-                });
-            }
+                    return res.json({
+                        isActive: true,
+                        lastUpdated: new Date().toISOString(),
+                        message: `Feeder "${feeder}" not found, showing default status`,
+                        estimatedNextOutage: "TBD"
+                    });
+                }
                 feederId = foundFeeder._id;
             }
             
-            status = await PowerStatus.findOne({ feeder: feederId })
+            const psQuery = { feeder: feederId };
+            if (req.user.role !== 'platform-owner' && req.user.companyId) {
+                psQuery.companyId = req.user.companyId;
+            }
+            status = await PowerStatus.findOne(psQuery)
                 .populate("feeder", "name latitude longitude")
-                .populate("updatedBy", "fullName");
+                .populate("updatedBy", "fullName")
+                .lean();
         } else {
             // Find a default feeder the user is allowed to see
-            let allowedFeederIds = [];
-            if (req.user && req.user.role === 'admin') {
-                allowedFeederIds = req.user.assignedFeeders || [];
-            } else if (req.user && req.user.role === 'user' && req.user.state) {
-                allowedFeederIds = await getFeedersForState(req.user.state);
+            let query = {};
+            if (req.user.role !== 'platform-owner' && req.user.companyId) {
+                query.companyId = req.user.companyId;
             }
 
-            const query = (req.user && req.user.role === 'super-admin') 
-                ? {} 
-                : (allowedFeederIds.length > 0 ? { feeder: { $in: allowedFeederIds } } : null);
+            if (!ELEVATED_ROLES.has(req.user.role)) {
+                let allowedFeederIds = [];
+                if (req.user.role === 'admin') {
+                    allowedFeederIds = req.user.assignedFeeders || [];
+                } else if (req.user.role === 'user' && req.user.state) {
+                    allowedFeederIds = await getFeedersForState(req.user.state);
+                }
+
+                if (allowedFeederIds.length > 0) {
+                    query.feeder = { $in: allowedFeederIds };
+                } else {
+                    query = null; // No feeders authorized for this user
+                }
+            }
             
             if (query) {
                 status = await PowerStatus.findOne(query)
                     .populate("feeder", "name latitude longitude")
-                    .populate("updatedBy", "fullName");
+                    .populate("updatedBy", "fullName")
+                    .lean();
             }
         }
 
         if (!status) {
-            return res.json({
+            const defaultPayload = {
                 status: "on",
                 expectedOutageTime: null,
                 expectedRestoreTime: null,
@@ -138,9 +183,34 @@ router.get("/status", protect, async (req, res) => {
                 maintenanceReason: null,
                 updatedBy: null,
                 isActive: true,
-                lastUpdated: new Date().toISOString(),
+                lastUpdated: null,
                 message: "System initialized"
-            });
+            };
+            cacheService.set(cacheKey, defaultPayload, CACHE_TTLS.POWER_STATUS).catch(() => {});
+            return res.json(defaultPayload);
+        }
+
+        // Ensure lastUpdated and updatedBy are authoritative and consistent
+        if (!status.lastUpdated && status.updatedAt) {
+            status.lastUpdated = status.updatedAt;
+        }
+
+        if (!status.updatedBy || !status.lastUpdated) {
+            const targetFeederId = status.feeder?._id || status.feeder;
+            if (targetFeederId) {
+                const latestLog = await PowerLog.findOne({ feeder: targetFeederId })
+                    .sort({ timestamp: -1 })
+                    .populate("updatedBy", "fullName")
+                    .lean();
+                if (latestLog) {
+                    if (!status.updatedBy && latestLog.updatedBy) {
+                        status.updatedBy = latestLog.updatedBy;
+                    }
+                    if (!status.lastUpdated && latestLog.timestamp) {
+                        status.lastUpdated = latestLog.timestamp;
+                    }
+                }
+            }
         }
 
         // Apply filtering logic for the fetched status.
@@ -164,47 +234,238 @@ router.get("/status", protect, async (req, res) => {
             }
         }
 
+        cacheService.set(cacheKey, status, CACHE_TTLS.POWER_STATUS).catch(() => {});
         res.json(status);
     } catch (error) {
         res.status(500).json({ message: "Error fetching status", error: error.message });
     }
 });
 
-// GET /api/power/history - returns power logs for current month, filtered by user's feeder
+// GET /api/power/history - returns event-based power status history with filtering, summary & pagination
 router.get("/history", protect, async (req, res) => {
     try {
-        const now = new Date();
-        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-        
-        let query = {
-            timestamp: { $gte: startOfMonth }
+        const {
+            page = 1,
+            limit = 10,
+            status,
+            feeder: feederFilter,
+            feederId,
+            startDate,
+            endDate,
+            search,
+            format
+        } = req.query;
+
+        const pageNum = Math.max(1, parseInt(page, 10) || 1);
+        const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 10));
+        const skip = (pageNum - 1) * limitNum;
+
+        // Base tenant-scoped query
+        let query = {};
+
+        // Multi-tenant isolation: Platform Owner can view across tenants, all others are strictly company-scoped
+        if (req.user.role !== 'platform-owner' && req.user.companyId) {
+            query.companyId = req.user.companyId;
+        }
+
+        // Role-based access boundaries
+        if (!ELEVATED_ROLES.has(req.user.role)) {
+            if (req.user.role === "admin") {
+                const assignedFeeders = req.user.assignedFeeders || [];
+                if (assignedFeeders.length === 0) {
+                    return res.json({
+                        success: true,
+                        events: [],
+                        pagination: { total: 0, page: pageNum, pages: 0, limit: limitNum },
+                        summary: { powerOnCount: 0, powerOffCount: 0, maintenanceCount: 0, totalEvents: 0 }
+                    });
+                }
+                query.feeder = { $in: assignedFeeders };
+            } else if (req.user.role === "user") {
+                if (!req.user.feeder) {
+                    return res.json({
+                        success: true,
+                        events: [],
+                        pagination: { total: 0, page: pageNum, pages: 0, limit: limitNum },
+                        summary: { powerOnCount: 0, powerOffCount: 0, maintenanceCount: 0, totalEvents: 0 }
+                    });
+                }
+                query.$or = [
+                    { feederName: req.user.feeder },
+                    { feeder: mongoose.Types.ObjectId.isValid(req.user.feeder) ? req.user.feeder : null }
+                ];
+            }
+        }
+
+        // Specific feeder filtering
+        if (feederId && mongoose.Types.ObjectId.isValid(feederId)) {
+            query.feeder = feederId;
+        } else if (feederFilter && feederFilter !== "all") {
+            if (mongoose.Types.ObjectId.isValid(feederFilter)) {
+                query.feeder = feederFilter;
+            } else {
+                query.feederName = feederFilter;
+            }
+        }
+
+        // Date range filtering
+        if (startDate || endDate) {
+            query.timestamp = {};
+            if (startDate) {
+                const start = new Date(startDate);
+                if (!isNaN(start.getTime())) {
+                    query.timestamp.$gte = start;
+                }
+            }
+            if (endDate) {
+                const end = new Date(endDate);
+                if (!isNaN(end.getTime())) {
+                    end.setHours(23, 59, 59, 999);
+                    query.timestamp.$lte = end;
+                }
+            }
+            if (Object.keys(query.timestamp).length === 0) {
+                delete query.timestamp;
+            }
+        }
+
+        // Search filtering across feeder name or reason notes
+        if (search && String(search).trim()) {
+            const cleanSearch = String(search).trim();
+            const searchRegex = { $regex: cleanSearch, $options: "i" };
+            if (query.$or) {
+                query.$and = [
+                    { $or: query.$or },
+                    { $or: [{ feederName: searchRegex }, { reason: searchRegex }] }
+                ];
+                delete query.$or;
+            } else {
+                query.$or = [
+                    { feederName: searchRegex },
+                    { reason: searchRegex }
+                ];
+            }
+        }
+
+        // Base query without status filter used for summary metrics
+        const baseQueryForSummary = { ...query };
+
+        // Specific status category filtering (all, on, off, maintenance)
+        if (status && ["on", "off", "maintenance"].includes(status.toLowerCase())) {
+            query.status = status.toLowerCase();
+        }
+
+        // Redis cache check
+        const tenantId = req.user.companyId || (req.user.role === 'platform-owner' ? 'platform' : 'unscoped');
+        const cacheKey = buildTenantKey(
+            tenantId,
+            "power",
+            "history",
+            req.user.role,
+            String(pageNum),
+            String(limitNum),
+            String(status || "all"),
+            String(feederId || feederFilter || "all"),
+            String(startDate || ""),
+            String(endDate || ""),
+            String(search || "")
+        );
+
+        const cached = await cacheService.get(cacheKey);
+        if (cached) {
+            return res.json(cached);
+        }
+
+        // Parallel execution of paginated records + summary counts
+        const [events, totalEvents, powerOnCount, powerOffCount, maintenanceCount] = await Promise.all([
+            PowerLog.find(query)
+                .sort({ timestamp: -1 })
+                .skip(skip)
+                .limit(limitNum)
+                .populate("feeder", "name band voltageLevel color")
+                .populate("updatedBy", "fullName email role")
+                .lean(),
+            PowerLog.countDocuments(query),
+            PowerLog.countDocuments({ ...baseQueryForSummary, status: "on" }),
+            PowerLog.countDocuments({ ...baseQueryForSummary, status: "off" }),
+            PowerLog.countDocuments({ ...baseQueryForSummary, status: "maintenance" })
+        ]);
+
+        const totalMatchingEvents = await PowerLog.countDocuments(baseQueryForSummary);
+
+        const payload = {
+            success: true,
+            events,
+            pagination: {
+                total: totalEvents,
+                page: pageNum,
+                pages: Math.ceil(totalEvents / limitNum) || 1,
+                limit: limitNum
+            },
+            summary: {
+                powerOnCount,
+                powerOffCount,
+                maintenanceCount,
+                totalEvents: totalMatchingEvents
+            }
         };
 
-        // Filter based on user role and assigned feeder
-        if (req.user.role === "user") {
-            if (!req.user.feeder) {
-                return res.json([]);
-            }
-            
-            // User.feeder can be a name (string) or ID. 
-            // We search for logs by feederName matching user.feeder
-            query.$or = [
-                { feederName: req.user.feeder },
-                { feeder: mongoose.Types.ObjectId.isValid(req.user.feeder) ? req.user.feeder : null }
-            ];
-        } else if (req.user.role === "admin") {
-            if (!req.user.assignedFeeders || req.user.assignedFeeders.length === 0) {
-                return res.json([]);
-            }
-            // assignedFeeders are ObjectIds, PowerLog.feeder is also ObjectId - this should work
-            query.feeder = { $in: req.user.assignedFeeders };
-        }
-        // Super admin gets all logs by default (no feeder filter)
+        // Cache for 30s
+        cacheService.set(cacheKey, payload, CACHE_TTLS.POWER_HISTORY).catch(() => {});
 
-        const logs = await PowerLog.find(query).sort({ timestamp: -1 });
-        res.json(logs);
+        // Backward compatibility for legacy callers expecting plain array
+        if (format === "array") {
+            return res.json(events);
+        }
+
+        res.json(payload);
     } catch (error) {
+        console.error("Error fetching power history:", error);
         res.status(500).json({ message: "Error fetching history", error: error.message });
+    }
+});
+
+// GET /api/power/history/:id - returns full details of a specific historical event
+router.get("/history/:id", protect, async (req, res) => {
+    try {
+        const { id } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ message: "Invalid event ID format" });
+        }
+
+        const event = await PowerLog.findById(id)
+            .populate("feeder", "name band voltageLevel color injectionSubstationId")
+            .populate("updatedBy", "fullName email role")
+            .populate("companyId", "name code")
+            .lean();
+
+        if (!event) {
+            return res.status(404).json({ message: "Historical power event not found" });
+        }
+
+        // Tenant isolation: verify ownership
+        if (req.user.role !== "platform-owner") {
+            const eventCompanyId = event.companyId?._id ? event.companyId._id.toString() : event.companyId?.toString();
+            const userCompanyId = req.user.companyId ? req.user.companyId.toString() : null;
+
+            if (eventCompanyId && userCompanyId && eventCompanyId !== userCompanyId) {
+                return res.status(403).json({ message: "Access denied to this company's historical record." });
+            }
+
+            // Admin feeder assignment check
+            if (req.user.role === "admin") {
+                const assignedStrs = (req.user.assignedFeeders || []).map(f => (f?._id || f).toString());
+                const feederIdStr = event.feeder?._id ? event.feeder._id.toString() : event.feeder?.toString();
+                if (!assignedStrs.includes(feederIdStr)) {
+                    return res.status(403).json({ message: "Access denied to events for unassigned feeders." });
+                }
+            }
+        }
+
+        res.json({ success: true, event });
+    } catch (error) {
+        console.error("Error fetching event details:", error);
+        res.status(500).json({ message: "Error fetching event details", error: error.message });
     }
 });
 
@@ -249,8 +510,12 @@ router.get("/feeder-ranking", protect, async (req, res) => {
         const cachedResult = rankingCache.get(cacheKey);
         const nowTime = Date.now();
 
-        // 1. Fetch same band feeders
-        const sameBandFeeders = await Feeder.find({ band, isActive: { $ne: false } }).lean();
+        // 1. Fetch same band feeders (strictly tenant-scoped when companyId exists)
+        const bandQuery = { band, isActive: { $ne: false } };
+        if (user.role !== "platform-owner" && userFeederObj.companyId) {
+            bandQuery.companyId = userFeederObj.companyId;
+        }
+        const sameBandFeeders = await Feeder.find(bandQuery).lean();
         if (sameBandFeeders.length === 0) {
             return res.json({ success: true, insufficientData: true });
         }

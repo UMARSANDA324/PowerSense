@@ -7,6 +7,7 @@ import {
     updateCompanyController,
     updateCompanyStatusController,
     deleteCompanyController,
+    getCompanyDependenciesController,
     getActiveCompaniesController,
     getCompanyCountByStatusController,
     searchCompaniesController,
@@ -21,7 +22,8 @@ import {
     updateCompanyConfigurationController,
     getCompanyOverviewController,
     provisionCompanySuperAdminController,
-    updateCompanyLogoController
+    updateCompanyLogoController,
+    getMyProviderController
 } from "../controllers/companyController.js";
 import { protect } from "../middleware/authMiddleware.js";
 import { authorize } from "../middleware/rolemiddleware.js";
@@ -34,6 +36,9 @@ const platformOwnerOnly = authorize("platform-owner");
 // Platform Owner reads — any authenticated user can read their own company info
 // Platform Owner writes — only platform-owner role
 // Backward compatibility: existing routes still work for authenticated users
+
+// --- Authenticated user's own provider (must be before /:id) ---
+router.get("/my-provider", protect, getMyProviderController);
 
 // --- Stats (Task 9) ---
 router.get("/platform/stats", protect, platformOwnerOnly, getCompanyDashboardStatsController);
@@ -62,7 +67,8 @@ router.post("/:id/branding", protect, platformOwnerOnly, updateCompanyBrandingCo
 router.post("/:id/configuration", protect, platformOwnerOnly, updateCompanyConfigurationController);
 router.post("/:id/provision-super-admin", protect, platformOwnerOnly, provisionCompanySuperAdminController);
 
-// Delete is kept for Platform Owner only — soft delete only, no cascade
+// Delete / Archive is kept for Platform Owner only — dependency-aware safe archival/deletion
+router.get("/:id/dependencies", protect, platformOwnerOnly, getCompanyDependenciesController);
 router.delete("/:id", protect, platformOwnerOnly, deleteCompanyController);
 
 export default router;

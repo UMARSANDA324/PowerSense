@@ -4,7 +4,8 @@ import {
     Send, AlertTriangle, Info, CheckCircle2,
     Loader2, Users, FileText, Activity, Shield, Trash2,
     Search, RefreshCw, ChevronRight, Menu, X, Clock, MapPin, Lock,
-    ChevronDown, ChevronUp, Package, Zap, MessageSquare
+    ChevronDown, ChevronUp, Package, Zap, MessageSquare, Check, WrenchIcon,
+    Plug, Power, Wrench, Settings, ShieldCheck, ArrowRight, Square
 } from "lucide-react";
 import adminService from "../services/adminService";
 import { getAllReports } from "../services/reportService";
@@ -13,6 +14,11 @@ import api from "../services/api";
 import { isoToDatetimeLocal, datetimeLocalToIso } from "../utils/dateConverter";
 import CompanyMessagingModule from "../components/CompanyMessagingModule";
 import { getUnreadCount } from "../services/companyMessageService";
+import { useAdminStats, useInjectionSubstations, useUpdatePowerStatus, useAdminFeeders } from "../hooks/queries/useAdminQueries";
+import { usePredictions } from "../hooks/queries/usePredictionQueries";
+import { useUnreadCount } from "../hooks/queries/useMessageQueries";
+import { queryClient } from "../queryClient";
+import socket from "../services/socket";
 
 const AdminDashboard = () => {
     const navigate = useNavigate();
@@ -25,6 +31,77 @@ const AdminDashboard = () => {
     const [selectedFeeder, setSelectedFeeder] = useState(null);
     const [hasLoaded, setHasLoaded] = useState(false);
     const [msgUnreadCount, setMsgUnreadCount] = useState(0);
+
+    const isAuthorizedRole = currentUser && ["admin", "super-admin", "company-super-admin", "regional-admin"].includes(currentUser.role);
+    
+    // TanStack Query Hooks for resilient, tenant-isolated data fetching
+    const { data: qStats, refetch: refetchStats } = useAdminStats({
+        companyId: currentUser?.companyId,
+        role: currentUser?.role,
+        assignedFeeders: currentUser?.assignedFeeders,
+        enabled: Boolean(isAuthorizedRole)
+    });
+
+    const { data: qSubstations, refetch: refetchSubstations } = useInjectionSubstations({
+        companyId: currentUser?.companyId,
+        role: currentUser?.role,
+        assignedFeeders: currentUser?.assignedFeeders,
+        enabled: Boolean(isAuthorizedRole)
+    });
+
+    const { data: qPredictions, refetch: refetchPredictions } = usePredictions({
+        companyId: currentUser?.companyId,
+        enabled: Boolean(isAuthorizedRole && activeTab === "overview")
+    });
+
+    const { data: qUnreadCount } = useUnreadCount({
+        userId: currentUser?._id,
+        companyId: currentUser?.companyId,
+        enabled: Boolean(currentUser?._id)
+    });
+
+    const updatePowerMutation = useUpdatePowerStatus();
+
+    // Fetch all accessible feeders for Power Control via dedicated tenant-scoped endpoint
+    const {
+        data: qFeeders = [],
+        isLoading: feedersLoading,
+        isError: feedersError,
+    } = useAdminFeeders({
+        companyId: currentUser?.companyId,
+        role: currentUser?.role,
+        assignedFeeders: currentUser?.assignedFeeders,
+        enabled: Boolean(isAuthorizedRole),
+    });
+
+    // Power Control — confirmation dialog state
+    const [showConfirmDialog, setShowConfirmDialog] = useState(false);
+    // Power Control — feeder search within the Power Control tab
+    const [pcFeederSearch, setPcFeederSearch] = useState("");
+    const [showAllPcFeeders, setShowAllPcFeeders] = useState(false);
+
+    // Synchronize query cache data into local dashboard state
+    useEffect(() => {
+        if (qStats) setStats(qStats);
+    }, [qStats]);
+
+    useEffect(() => {
+        if (Array.isArray(qSubstations) && qSubstations.length > 0) {
+            setSubstations(qSubstations);
+        }
+    }, [qSubstations]);
+
+    useEffect(() => {
+        if (Array.isArray(qPredictions)) {
+            setPredictions(qPredictions);
+        }
+    }, [qPredictions]);
+
+    useEffect(() => {
+        if (typeof qUnreadCount === "number") {
+            setMsgUnreadCount(qUnreadCount);
+        }
+    }, [qUnreadCount]);
     
     // Helper function to clean feeder name
     const cleanFeederName = (name) => {
@@ -58,6 +135,54 @@ const AdminDashboard = () => {
         }
     }, [currentUser?._id, navigate, hasLoaded]);
 
+    // Ensure power statuses and feeders are always kept synchronized for Power Control
+    useEffect(() => {
+        if (activeTab === "control") {
+            api.get('/power/all-status')
+                .then(res => {
+                    const statusData = Array.isArray(res.data) ? res.data : [];
+                    if (statusData.length > 0) {
+                        const statusMap = {};
+                        statusData.forEach((s) => {
+                            if (s && s.feeder) {
+                                const fId = (s.feeder._id || s.feeder).toString();
+                                const fName = s.feeder.name || s.feederName;
+                                const status = s.status || (s.isActive ? "on" : "off");
+                                statusMap[fId] = status;
+                                if (fName) statusMap[fName] = status;
+                            }
+                        });
+                        setFeederStatuses((prev) => ({ ...prev, ...statusMap }));
+                    }
+                })
+                .catch(() => {});
+        }
+    }, [activeTab]);
+
+    // Authoritative real-time synchronization for feeder status updates
+    useEffect(() => {
+        const handlePowerUpdate = (payload) => {
+            if (!payload) return;
+            const targetId = payload.feederId ? payload.feederId.toString() : null;
+            const targetName = payload.feederName;
+            const newStatus = payload.status || (payload.isActive ? "on" : "off");
+            if (targetId || targetName) {
+                setFeederStatuses(prev => ({
+                    ...prev,
+                    ...(targetId ? { [targetId]: newStatus } : {}),
+                    ...(targetName ? { [targetName]: newStatus } : {})
+                }));
+            }
+            queryClient.invalidateQueries({ queryKey: ["adminStats"] });
+            queryClient.invalidateQueries({ queryKey: ["adminFeeders"] });
+        };
+
+        socket.on("powerStatusUpdated", handlePowerUpdate);
+        return () => {
+            socket.off("powerStatusUpdated", handlePowerUpdate);
+        };
+    }, []);
+
     const loadAdminFeeders = async () => {
         try {
             const [profileResult, substationResult, statusResult] = await Promise.allSettled([
@@ -85,25 +210,46 @@ const AdminDashboard = () => {
 
             setSubstations(substationData);
 
+            // Normalize a feeder entry to a guaranteed { _id, name } object
+            const normalizeFeeder = (f) => {
+                if (!f) return null;
+                if (typeof f === "string") return { _id: f, name: f };
+                if (f._id) return { _id: f._id.toString(), name: f.name || f._id.toString(), ...f };
+                return null;
+            };
+
+            // Collect feeders from substations (primary source — backend scoped to assignedFeeders)
             let feedersToLoad = [];
             substationData.forEach((substation) => {
-                if (substation?.feeders) {
+                if (Array.isArray(substation?.feeders)) {
                     feedersToLoad.push(...substation.feeders);
                 }
             });
 
+            // Fallback 1: profile assignedFeeders
             if (feedersToLoad.length === 0 && Array.isArray(profileData?.assignedFeeders)) {
                 feedersToLoad = profileData.assignedFeeders;
             }
 
+            // Fallback 2: context user assignedFeeders
             if (feedersToLoad.length === 0 && Array.isArray(currentUser?.assignedFeeders)) {
                 feedersToLoad = currentUser.assignedFeeders;
             }
 
-            setAssignedFeeders(feedersToLoad);
+            // Normalize all entries and deduplicate by _id
+            const seen = new Set();
+            const normalizedFeeders = feedersToLoad
+                .map(normalizeFeeder)
+                .filter((f) => {
+                    if (!f || seen.has(f._id)) return false;
+                    seen.add(f._id);
+                    return true;
+                });
 
-            if (feedersToLoad.length > 0) {
-                setSelectedFeeder(feedersToLoad[0]._id || feedersToLoad[0]);
+            setAssignedFeeders(normalizedFeeders);
+
+            if (normalizedFeeders.length > 0) {
+                setSelectedFeeder(normalizedFeeders[0]._id);
             }
 
             const statusPayload = statusResult.status === "fulfilled" ? statusResult.value : null;
@@ -111,24 +257,32 @@ const AdminDashboard = () => {
                 ? statusPayload.data
                 : [];
 
-            if (feedersToLoad.length > 0 && statusData.length > 0) {
+            if (statusData.length > 0) {
                 const statusMap = {};
                 statusData.forEach((s) => {
                     if (s && s.feeder) {
-                        const fId = s.feeder._id || s.feeder;
+                        const fId = (s.feeder._id || s.feeder).toString();
                         const fName = s.feeder.name || s.feederName;
                         const status = s.status || (s.isActive ? "on" : "off");
                         statusMap[fId] = status;
                         if (fName) statusMap[fName] = status;
                     }
                 });
-                setFeederStatuses(statusMap);
+                setFeederStatuses((prev) => ({ ...prev, ...statusMap }));
             }
         } catch (err) {
             console.error("Failed to load admin feeders", err);
-            if (currentUser?.assignedFeeders && currentUser.assignedFeeders[0]) {
-                setAssignedFeeders(currentUser.assignedFeeders);
-                setSelectedFeeder(currentUser.assignedFeeders[0]._id || currentUser.assignedFeeders[0]);
+            if (currentUser?.assignedFeeders?.length > 0) {
+                const fallback = currentUser.assignedFeeders
+                    .map((f) => {
+                        if (!f) return null;
+                        if (typeof f === "string") return { _id: f, name: f };
+                        if (f._id) return { _id: f._id.toString(), name: f.name || f._id.toString(), ...f };
+                        return null;
+                    })
+                    .filter(Boolean);
+                setAssignedFeeders(fallback);
+                if (fallback[0]) setSelectedFeeder(fallback[0]._id);
             }
         }
     };
@@ -236,28 +390,44 @@ const AdminDashboard = () => {
     const fetchDashboardData = async (silent = false) => {
         if (!silent) setIsLoading(true);
         try {
-            const statsData = await adminService.getStats();
-            setStats(statsData);
+            const promises = [];
 
+            // 1. Fetch stats in parallel via TanStack query cache
+            const loadStatsPromise = (refetchStats ? refetchStats().then(res => res.data && setStats(res.data)) : adminService.getStats().then(statsData => setStats(statsData)))
+                .catch(err => {
+                    console.error("Failed to fetch admin stats:", err);
+                    setMessage({ text: "Failed to load system stats", type: "error" });
+                });
+            promises.push(loadStatsPromise);
+
+            // 2. Fetch tab-specific data in parallel
             if (activeTab === "overview") {
-                try {
-                    const predRes = await api.get('/predictions');
-                    if (predRes.data && predRes.data.items) {
-                        setPredictions(predRes.data.items);
-                    }
-                } catch (err) {
-                    console.error("Failed to fetch predictions on overview", err);
-                }
+                const loadPredictionsPromise = (refetchPredictions ? refetchPredictions().then(res => res.data && setPredictions(res.data)) : api.get('/predictions').then(predRes => predRes.data?.items && setPredictions(predRes.data.items)))
+                    .catch(err => {
+                        console.error("Failed to fetch predictions on overview", err);
+                    });
+                promises.push(loadPredictionsPromise);
             } else if (activeTab === "users") {
-                const usersData = await adminService.getUsers();
-                setUsers(usersData);
+                const loadUsersPromise = adminService.getUsers()
+                    .then(usersData => setUsers(usersData))
+                    .catch(err => {
+                        console.error("Failed to fetch users data:", err);
+                        setMessage({ text: "Failed to load users list", type: "error" });
+                    });
+                promises.push(loadUsersPromise);
             } else if (activeTab === "reports") {
-                const reportsData = await getAllReports();
-                setReports(reportsData);
+                const loadReportsPromise = getAllReports()
+                    .then(reportsData => setReports(reportsData))
+                    .catch(err => {
+                        console.error("Failed to fetch reports data:", err);
+                        setMessage({ text: "Failed to load system reports", type: "error" });
+                    });
+                promises.push(loadReportsPromise);
             }
+
+            await Promise.allSettled(promises);
         } catch (err) {
-            console.error("Failed to fetch admin data", err);
-            setMessage({ text: "Error loading dashboard data", type: "error" });
+            console.error("Unexpected error in fetchDashboardData", err);
         } finally {
             if (!silent) setIsLoading(false);
         }
@@ -282,6 +452,16 @@ const AdminDashboard = () => {
         console.log(`expectedRestoreTime: ${powerForm.expectedRestoreTime} → ${expectedRestoreIso}`);
         console.log(`Status: ${powerForm.status}`);
 
+        // Validate reason — required for all operations
+        if (!powerForm.reason || !powerForm.reason.trim()) {
+            setMessage({ text: "A reason is required for this operation.", type: "error" });
+            return;
+        }
+        if (powerForm.reason.trim().length > 500) {
+            setMessage({ text: "Reason must not exceed 500 characters.", type: "error" });
+            return;
+        }
+
         // Validate required dates based on status
         if (powerForm.status === "off" && !expectedRestoreIso) {
             setMessage({ text: "Expected Restoration time is required for POWER OFF", type: "error" });
@@ -295,8 +475,8 @@ const AdminDashboard = () => {
 
         setActionLoading(true);
         try {
-            // Send ISO formatted dates to backend
-            await adminService.updatePowerStatus({
+            // Send ISO formatted dates to backend via TanStack mutation with cache invalidation
+            await updatePowerMutation.mutateAsync({
                 status: powerForm.status,
                 isActive: powerForm.isActive,
                 expectedOutageTime: powerForm.status === "on" ? expectedOutageIso : null,
@@ -306,7 +486,28 @@ const AdminDashboard = () => {
                 reason: powerForm.reason || "",
                 feederIds: selectedFeeders
             });
-            setMessage({ text: `Power status updated for ${selectedFeeders.length} feeder${selectedFeeders.length > 1 ? 's' : ''}!`, type: "success" });
+            // Build clear and satisfying confirmation feedback with action, feeder(s), and update time
+            const feederNames = selectedFeeders
+                .map(id => cleanFeederName(assignedFeeders.find(f => (f._id || f) === id)?.name || id))
+                .filter(Boolean)
+                .join(", ");
+            const nowTime = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+            let successText = "";
+            if (powerForm.status === "on") {
+                successText = `Power restored successfully${feederNames ? ` for ${feederNames}` : ""}.`;
+            } else if (powerForm.status === "off") {
+                successText = `Power status updated successfully. Power has been turned off${feederNames ? ` for ${feederNames}` : ""}.`;
+            } else if (powerForm.status === "maintenance") {
+                successText = `Maintenance status applied successfully${feederNames ? ` for ${feederNames}` : ""}.`;
+            } else {
+                successText = `Power status updated successfully${feederNames ? ` for ${feederNames}` : ""}.`;
+            }
+            if (nowTime) {
+                successText += ` (Recorded at ${nowTime})`;
+            }
+
+            setMessage({ text: successText, type: "success" });
             
             // Update local state for immediate UI feedback
             const newStatuses = { ...feederStatuses };
@@ -317,7 +518,13 @@ const AdminDashboard = () => {
             
             fetchDashboardData(true);
         } catch (err) {
-            setMessage({ text: err.response?.data?.message || "Failed to update power status", type: "error" });
+            const firstResultError = Array.isArray(err.response?.data?.results)
+                ? err.response.data.results.find(r => !r.success)?.message
+                : null;
+            const detailedMessage = firstResultError
+                ? `${err.response?.data?.message || "Error"}: ${firstResultError}`
+                : (err.response?.data?.message || err.message || "Failed to update power status");
+            setMessage({ text: detailedMessage, type: "error" });
         } finally {
             setActionLoading(false);
         }
@@ -328,6 +535,13 @@ const AdminDashboard = () => {
         try {
             await adminService.updateReportStatus(id, status);
             setMessage({ text: `Report marked as ${status}`, type: "success" });
+            
+            // Optimistically update local reports state
+            setReports(prev => prev.map(r => r._id === id ? { ...r, status } : r));
+
+            // Invalidate admin stats query so authoritative counters refresh
+            queryClient.invalidateQueries({ queryKey: ["adminStats"] });
+
             fetchDashboardData(true);
         } catch (err) {
             setMessage({ text: "Failed to update report", type: "error" });
@@ -399,7 +613,7 @@ const AdminDashboard = () => {
                     {[
                         { id: "overview", icon: <Activity size={18} />, label: "Overview" },
                         { id: "control", icon: <Zap size={18} />, label: "Power Control" },
-                        { id: "reports", icon: <FileText size={18} />, label: "Reports" },
+                        { id: "reports", icon: <FileText size={18} />, label: "Reports", badge: stats?.unresolvedReports ?? stats?.pendingReports ?? 0 },
                         { id: "users", icon: <Users size={18} />, label: "User Management" },
                         { id: "notifs", icon: <Send size={18} />, label: "Global Alerts" },
                         { id: "internal-messages", icon: <MessageSquare size={18} />, label: "Internal Messages", badge: msgUnreadCount }
@@ -472,28 +686,37 @@ const AdminDashboard = () => {
                     <Shield className="text-blue-600" size={24} />
                     <span className="font-black text-blue-600">AdminPanel</span>
                 </div>
-                <div className="flex gap-2">
+                <div className="relative flex items-center">
                     <select
+                        id="mobile-admin-route-selector"
+                        aria-label="Admin Navigation Route"
                         value={activeTab}
-                        onChange={(e) => setActiveTab(e.target.value)}
-                        className="text-sm font-bold bg-gray-50 border-none rounded-lg p-2 outline-none"
+                        onChange={(e) => {
+                            setActiveTab(e.target.value);
+                            if (e.target.value === "internal-messages") {
+                                getUnreadCount().then(r => setMsgUnreadCount(r?.count || 0)).catch(() => {});
+                            }
+                        }}
+                        className="appearance-none text-xs font-black text-slate-900 bg-white border-2 border-slate-200 rounded-xl py-2 pl-3 pr-8 outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600 shadow-sm min-w-[150px] cursor-pointer"
                     >
                         <option value="overview">Overview</option>
                         <option value="control">Power Control</option>
                         <option value="reports">Reports</option>
-                        <option value="users">Users</option>
-                        <option value="notifs">Messaging</option>
+                        <option value="users">User Management</option>
+                        <option value="notifs">Global Alerts</option>
+                        <option value="internal-messages">Internal Messages</option>
                     </select>
+                    <ChevronDown size={14} className="absolute right-2.5 pointer-events-none text-slate-600" />
                 </div>
             </div>
 
             {/* Main Content */}
             <main className="flex-1 p-4 sm:p-8 md:p-12 max-w-6xl mx-auto w-full">
                 {/* Header Section */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-10">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
                     <div>
                         <h1 className="text-3xl font-black text-gray-900 tracking-tight capitalize">
-                            {activeTab === 'overview' ? 'Dashboard Summary' : activeTab.replace('notifs', 'Messaging').replace('control', 'Power Control').replace('users', 'User Management').replace('reports', 'Community Reports')}
+                            {activeTab === 'overview' ? 'Dashboard Summary' : activeTab.replace('notifs', 'Global Alerts').replace('control', 'Power Control').replace('users', 'User Management').replace('reports', 'Community Reports').replace('internal-messages', 'Internal Messages')}
                         </h1>
                         <p className="text-gray-500 font-medium">Welcome back, {currentUser?.fullName}</p>
                         {assignedFeeders.length > 0 && (
@@ -502,14 +725,39 @@ const AdminDashboard = () => {
                             </p>
                         )}
                     </div>
-                    <button
-                        onClick={fetchDashboardData}
-                        disabled={isLoading}
-                        className="flex items-center justify-center gap-2 bg-black text-white p-3 px-6 rounded-2xl font-bold text-sm hover:bg-gray-900 active:scale-95 transition-all shadow-lg shadow-gray-200"
-                    >
-                        <RefreshCw size={16} className={isLoading ? 'animate-spin' : ''} />
-                        Sync Data
-                    </button>
+                    <div className="flex items-center gap-3 flex-wrap">
+                        {/* Section / Route Selector — visible across screens with high contrast */}
+                        <div className="relative inline-flex items-center">
+                            <select
+                                id="header-admin-route-selector"
+                                aria-label="Select Admin Route"
+                                value={activeTab}
+                                onChange={(e) => {
+                                    setActiveTab(e.target.value);
+                                    if (e.target.value === "internal-messages") {
+                                        getUnreadCount().then(r => setMsgUnreadCount(r?.count || 0)).catch(() => {});
+                                    }
+                                }}
+                                className="appearance-none font-black text-sm text-slate-900 bg-white border-2 border-slate-200 rounded-2xl py-3 pl-4 pr-11 outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600 shadow-sm cursor-pointer min-w-[190px] hover:border-slate-300 transition-all"
+                            >
+                                <option value="overview">Overview</option>
+                                <option value="control">Power Control</option>
+                                <option value="reports">Reports</option>
+                                <option value="users">User Management</option>
+                                <option value="notifs">Global Alerts</option>
+                                <option value="internal-messages">Internal Messages</option>
+                            </select>
+                            <ChevronDown size={18} className="absolute right-3.5 pointer-events-none text-slate-600" />
+                        </div>
+                        <button
+                            onClick={fetchDashboardData}
+                            disabled={isLoading}
+                            className="flex items-center justify-center gap-2 bg-black text-white p-3 px-6 rounded-2xl font-bold text-sm hover:bg-gray-900 active:scale-95 transition-all shadow-lg shadow-gray-200 cursor-pointer"
+                        >
+                            <RefreshCw size={16} className={isLoading ? 'animate-spin' : ''} />
+                            Sync Data
+                        </button>
+                    </div>
                 </div>
 
                 {/* Global Feedback Message */}
@@ -766,185 +1014,602 @@ const AdminDashboard = () => {
                 )}
 
                 {/* TAB: POWER CONTROL */}
-                {activeTab === "control" && (
-                    <div className="max-w-2xl bg-white rounded-[2.5rem] p-8 sm:p-12 border border-gray-100 shadow-sm">
-                        <header className="mb-10 text-center sm:text-left">
-                            <h2 className="text-2xl font-black text-gray-900 flex items-center gap-3 justify-center sm:justify-start">
-                                Infrastructure Control
-                            </h2>
-                            <p className="text-gray-500 font-medium mt-2">Adjust live grid status and maintenance schedules</p>
-                        </header>
+                {activeTab === "control" && (() => {
+                    // Feeder list sourced from dedicated /api/admin/all-feeders endpoint
+                    const pcFeeders = qFeeders;
 
-                        <form onSubmit={handleUpdatePower} className="space-y-8">
-                            <div>
-                                <label className="block text-xs font-black text-gray-400 uppercase tracking-widest mb-3 ml-1 flex justify-between">
-                                    <span>Target Feeders (Select up to 5)</span>
-                                    <span className="text-blue-600">{selectedFeeders.length}/5 Selected</span>
-                                </label>
-                                <div className="mb-3 relative">
-                                    <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
+                    // Filter by search
+                    const filteredPcFeeders = pcFeeders.filter(f =>
+                        (f.name || "").toLowerCase().includes(pcFeederSearch.toLowerCase())
+                    );
+
+                    // Count how many selected feeders are in each status group for the Action Summary
+                    const selectedFeederObjects = pcFeeders.filter(f => selectedFeeders.includes(f._id));
+                    const onlineCount   = selectedFeederObjects.filter(f => feederStatuses[f._id] === "on").length;
+                    const offlineCount  = selectedFeederObjects.filter(f => feederStatuses[f._id] === "off" || !feederStatuses[f._id]).length;
+                    const maintCount    = selectedFeederObjects.filter(f => feederStatuses[f._id] === "maintenance").length;
+
+                    // Compute accurate grid-wide counts across all accessible feeders
+                    const computedOnline = pcFeeders.filter(f => (feederStatuses[f._id] || feederStatuses[f.name]) === "on").length;
+                    const computedMaint = pcFeeders.filter(f => (feederStatuses[f._id] || feederStatuses[f.name]) === "maintenance").length;
+                    const computedOffline = pcFeeders.filter(f => {
+                        const st = feederStatuses[f._id] || feederStatuses[f.name];
+                        return st === "off" || !st;
+                    }).length;
+
+                    // Stats for the header (from backend admin stats, with authoritative local fallback)
+                    const totalFeedersCount = stats?.totalFeeders ?? pcFeeders.length;
+                    const onlineFeedersCount = stats?.feedersOnline ?? (pcFeeders.length > 0 ? computedOnline : 0);
+                    const offlineFeedersCount = stats?.feedersOffline ?? (pcFeeders.length > 0 ? computedOffline : 0);
+                    const maintFeedersCount = stats?.feedersMaintenance ?? (pcFeeders.length > 0 ? computedMaint : 0);
+
+                    const visibleFeeders = showAllPcFeeders
+                        ? filteredPcFeeders
+                        : filteredPcFeeders.filter((f, idx) => idx < 6 || selectedFeeders.includes(f._id));
+
+                    return (
+                        <div className="space-y-6">
+                            {/* ── Top Blue Banner Card ── */}
+                            <div className="bg-gradient-to-r from-blue-700 via-blue-600 to-blue-500 rounded-3xl p-6 md:p-8 text-white shadow-xl shadow-blue-500/10 flex flex-col md:flex-row md:items-center md:justify-between gap-6">
+                                <div className="flex items-center gap-4">
+                                    <div className="w-14 h-14 rounded-full bg-white flex items-center justify-center shadow-md shrink-0">
+                                        <Zap className="w-7 h-7 text-blue-600 fill-blue-600" />
+                                    </div>
+                                    <div>
+                                        <h2 className="text-2xl md:text-3xl font-black tracking-tight text-white">Power Control</h2>
+                                        <p className="text-blue-100 text-sm font-medium mt-0.5">Manage the operational status of your feeders</p>
+                                    </div>
+                                </div>
+                                
+                                <div className="flex items-center divide-x divide-white/20 bg-white/10 backdrop-blur-md rounded-2xl px-2 sm:px-3 py-3 self-start md:self-auto border border-white/15 flex-wrap gap-y-2">
+                                    <div className="flex items-center gap-2.5 px-3">
+                                        <div className="w-7 h-7 rounded-full bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
+                                            <CheckCircle2 size={16} className="text-emerald-400" />
+                                        </div>
+                                        <div>
+                                            <div className="text-lg sm:text-xl font-black text-white leading-none">{totalFeedersCount}</div>
+                                            <div className="text-[10px] sm:text-[11px] font-bold text-blue-100 tracking-wide mt-1">Total Feeders</div>
+                                        </div>
+                                    </div>
+                                    <div className="flex items-center gap-2.5 px-3">
+                                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                                        <div>
+                                            <div className="text-lg sm:text-xl font-black text-white leading-none">{onlineFeedersCount}</div>
+                                            <div className="text-[10px] sm:text-[11px] font-bold text-blue-100 tracking-wide mt-1">Online</div>
+                                        </div>
+                                    </div>
+                                    <div className="flex items-center gap-2.5 px-3">
+                                        <span className="w-2.5 h-2.5 rounded-full bg-rose-400 shrink-0" />
+                                        <div>
+                                            <div className="text-lg sm:text-xl font-black text-white leading-none">{offlineFeedersCount}</div>
+                                            <div className="text-[10px] sm:text-[11px] font-bold text-blue-100 tracking-wide mt-1">Offline</div>
+                                        </div>
+                                    </div>
+                                    <div className="flex items-center gap-2.5 px-3">
+                                        <span className="w-2.5 h-2.5 rounded-full bg-slate-900 border border-white/40 shrink-0" />
+                                        <div>
+                                            <div className="text-lg sm:text-xl font-black text-white leading-none">{maintFeedersCount}</div>
+                                            <div className="text-[10px] sm:text-[11px] font-bold text-blue-100 tracking-wide mt-1">Maintenance</div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* ── Target Feeders Card ── */}
+                            <div className="bg-white rounded-3xl border border-gray-100 shadow-sm p-6 md:p-8 space-y-5">
+                                <div className="flex items-center justify-between flex-wrap gap-2">
+                                    <div className="flex items-center gap-3">
+                                        <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                                            <Plug size={20} />
+                                        </div>
+                                        <div>
+                                            <h3 className="text-lg font-black text-gray-900 leading-tight">Target Feeders</h3>
+                                            <p className="text-xs text-gray-500 font-medium">Select up to 5 feeders to apply the action</p>
+                                        </div>
+                                    </div>
+                                    <div className="px-3.5 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-black tracking-wide border border-blue-100">
+                                        Selected: {selectedFeeders.length} / 5
+                                    </div>
+                                </div>
+
+                                {/* Search feeders */}
+                                <div className="relative">
+                                    <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={17} />
                                     <input
                                         type="text"
                                         placeholder="Search feeders..."
-                                        value={feederSearchQuery}
-                                        onChange={(e) => setFeederSearchQuery(e.target.value)}
-                                        className="w-full p-4 pl-12 bg-gray-50 border border-gray-100 rounded-2xl text-sm font-bold outline-none focus:ring-2 focus:ring-blue-500 transition-all"
+                                        value={pcFeederSearch}
+                                        onChange={e => setPcFeederSearch(e.target.value)}
+                                        className="w-full py-3 pl-11 pr-4 bg-gray-50/80 border border-gray-200/80 rounded-2xl text-sm font-semibold text-gray-800 placeholder-gray-400 outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
                                     />
                                 </div>
-                                <div className="space-y-3 max-h-96 overflow-y-auto pr-2 custom-scrollbar">
-                                    {substations.map((substation) => {
-                                        // Filter feeders in substation by search query
-                                        const substationFeeders = substation.feeders?.filter(feeder => {
-                                            const fName = typeof feeder === "string" ? feeder : feeder.name;
-                                            const cleanedName = cleanFeederName(fName);
-                                            return cleanedName.toLowerCase().includes(feederSearchQuery.toLowerCase());
-                                        }) || [];
-                                        
-                                        if (substationFeeders.length === 0) return null;
 
-                                        const isExpanded = expandedSubstations.has(substation._id);
-                                        return (
-                                            <div 
-                                                key={substation._id}
-                                                className="border border-gray-100 rounded-2xl overflow-hidden bg-white"
-                                            >
-                                                <button 
+                                {/* Feeder Status Legend */}
+                                <div className="flex items-center gap-4 text-xs font-bold text-gray-500 flex-wrap px-1 pt-1">
+                                    <span className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Status:</span>
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-emerald-200 shrink-0" />
+                                        <span className="text-gray-700 font-bold">Power On</span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-rose-200 shrink-0" />
+                                        <span className="text-gray-700 font-bold">Power Off</span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="w-2.5 h-2.5 rounded-full bg-slate-900 ring-2 ring-slate-400 shrink-0" />
+                                        <span className="text-gray-700 font-bold">Maintenance</span>
+                                    </div>
+                                </div>
+
+                                {/* Feeder Chips/Pills row */}
+                                <div className="space-y-3">
+                                    {feedersLoading && (
+                                        <div className="flex items-center justify-center py-6 gap-2 text-gray-400">
+                                            <Loader2 size={18} className="animate-spin text-blue-500" />
+                                            <span className="text-xs font-bold">Loading feeders…</span>
+                                        </div>
+                                    )}
+                                    {feedersError && !feedersLoading && (
+                                        <div className="p-3 bg-red-50 text-red-700 text-xs font-bold rounded-xl flex items-center gap-2">
+                                            <AlertTriangle size={15} /> Failed to load feeders.
+                                        </div>
+                                    )}
+                                    {!feedersLoading && !feedersError && filteredPcFeeders.length === 0 && (
+                                        <p className="text-xs text-gray-400 font-bold py-2">
+                                            {pcFeeders.length === 0 ? "No feeders assigned to your account." : "No feeders match your search."}
+                                        </p>
+                                    )}
+                                    {!feedersLoading && filteredPcFeeders.length > 0 && (
+                                        <div className="flex flex-wrap items-center gap-2.5">
+                                            {visibleFeeders.map(f => {
+                                                const isSelected = selectedFeeders.includes(f._id);
+                                                const fStatus = (feederStatuses[f._id] || feederStatuses[f.name] || "").toLowerCase();
+                                                const statusConfig = fStatus === "on"
+                                                    ? { dot: "bg-emerald-500 ring-2 ring-emerald-200", label: "Power On" }
+                                                    : fStatus === "maintenance"
+                                                    ? { dot: "bg-slate-900 ring-2 ring-slate-400", label: "Maintenance" }
+                                                    : fStatus === "off"
+                                                    ? { dot: "bg-rose-500 ring-2 ring-rose-200", label: "Power Off" }
+                                                    : { dot: "bg-gray-400 ring-2 ring-gray-200", label: "Unknown" };
+
+                                                return (
+                                                    <button
+                                                        key={f._id}
+                                                        type="button"
+                                                        onClick={() => toggleFeederSelection(f._id)}
+                                                        className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border ${
+                                                            isSelected
+                                                                ? "bg-blue-100 text-blue-700 border-blue-200 hover:bg-blue-200/70 shadow-sm"
+                                                                : "bg-white text-gray-700 border-gray-200 hover:border-gray-300 hover:bg-gray-50"
+                                                        }`}
+                                                    >
+                                                        {isSelected ? (
+                                                            <CheckCircle2 size={15} className="text-blue-600 fill-blue-600/20 shrink-0" />
+                                                        ) : (
+                                                            <Square size={14} className="text-gray-400 shrink-0" />
+                                                        )}
+                                                        <span
+                                                            className={`w-2.5 h-2.5 rounded-full shrink-0 ${statusConfig.dot}`}
+                                                            title={`Status: ${statusConfig.label}`}
+                                                            aria-label={`Status: ${statusConfig.label}`}
+                                                        />
+                                                        <span>{cleanFeederName(f.name)}</span>
+                                                        {isSelected && (
+                                                            <X
+                                                                size={13}
+                                                                className="text-blue-600 hover:text-blue-900 ml-0.5"
+                                                                onClick={(e) => {
+                                                                    e.stopPropagation();
+                                                                    toggleFeederSelection(f._id);
+                                                                }}
+                                                            />
+                                                        )}
+                                                    </button>
+                                                );
+                                            })}
+
+                                            {filteredPcFeeders.length > 6 && (
+                                                <button
                                                     type="button"
-                                                    onClick={() => toggleSubstationExpansion(substation._id)}
-                                                    className="w-full flex items-center justify-between p-4 bg-gray-50 hover:bg-gray-100 transition-all"
+                                                    onClick={() => setShowAllPcFeeders(prev => !prev)}
+                                                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-gray-600 hover:text-gray-900 border border-dashed border-gray-300 hover:border-gray-400 bg-gray-50/50 hover:bg-gray-100/50 transition-all"
                                                 >
-                                                    <div className="flex items-center gap-3">
-                                                        <div className="p-2 bg-blue-50 rounded-xl">
-                                                            <Package size={16} className="text-blue-600" />
-                                                        </div>
-                                                        <div className="text-left">
-                                                            <p className="text-sm font-black text-gray-900">
-                                                                {substation.name}
-                                                            </p>
-                                                            <p className="text-xs text-gray-500 font-medium">
-                                                                {substationFeeders.length} Feeder{''}{substationFeeders.length !== 1 ? 's' : ''}
-                                                            </p>
-                                                        </div>
-                                                    </div>
-                                                    {isExpanded ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+                                                    {showAllPcFeeders ? (
+                                                        <>Show Less <ChevronUp size={14} /></>
+                                                    ) : (
+                                                        <>+ Show More {filteredPcFeeders.length > 6 ? `(${filteredPcFeeders.length - 6})` : ""} <ChevronDown size={14} /></>
+                                                    )}
                                                 </button>
-                                                {isExpanded && (
-                                                    <div className="p-3 space-y-2 border-t border-gray-100">
-                                                        {substationFeeders.map(feeder => {
-                                                            const fId = typeof feeder === "string" ? feeder : feeder._id;
-                                                            const fName = typeof feeder === "string" ? feeder : feeder.name;
-                                                            const cleanedName = cleanFeederName(fName);
-                                                            const isSelected = selectedFeeders.includes(fId);
-                                                            const isFeederActive = feederStatuses[fId] || feederStatuses[fName] || "off";
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
 
-                                                            return (
-                                                                <button
-                                                                    key={fId}
-                                                                    type="button"
-                                                                    onClick={() => toggleFeederSelection(fId)}
-                                                                    className={`w-full p-3 rounded-xl border-2 transition-all text-left flex items-center gap-3 ${isSelected 
-                                                                        ? 'border-blue-600 bg-blue-50 shadow-sm' 
-                                                                        : isFeederActive === "on"
-                                                                            ? 'border-gray-50 bg-white hover:border-gray-200 hover:bg-gray-50' 
-                                                                            : isFeederActive === "maintenance"
-                                                                                ? 'border-red-50 bg-white hover:border-red-100 hover:bg-red-50'
-                                                                                : 'border-black/10 bg-gray-50/50 hover:border-black/20'
-                                                                        }`}
-                                                                >
-                                                                    <div className={`p-2 rounded-lg ${isSelected ? 'bg-blue-600 text-white' : isFeederActive === "on" ? 'bg-green-600 text-white' : isFeederActive === "maintenance" ? 'bg-red-600 text-white' : 'bg-black text-white'}`}>
-                                                                        <MapPin size={14} />
-                                                                    </div>
-                                                                    <div className="flex flex-col flex-1">
-                                                                        <span className={`text-xs font-black uppercase tracking-tight ${isSelected ? 'text-blue-900' : isFeederActive === "on" ? 'text-gray-500' : 'text-black'}`}>{cleanedName}</span>
-                                                                        <span className={`text-[8px] font-bold ${isFeederActive === "on" ? 'text-green-600' : isFeederActive === "maintenance" ? 'text-red-600' : 'text-black'}`}>
-                                                                            {isFeederActive === "on" ? 'POWER ON' : isFeederActive === "maintenance" ? 'MAINTENANCE' : 'POWER OFF'}
-                                                                        </span>
-                                                                    </div>
-                                                                    {isSelected && <CheckCircle2 className="text-blue-600" size={16} />}
-                                                                </button>
-                                                            );
-                                                        })}
+                            {/* ── Two-Column Action Grid ── */}
+                            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                                {/* Left: Select Power Action (col-span-7) */}
+                                <div className="lg:col-span-7 bg-white rounded-3xl border border-gray-100 shadow-sm p-6 md:p-8 space-y-6">
+                                    <div className="flex items-center gap-3">
+                                        <div className="w-10 h-10 rounded-2xl bg-gray-100 text-gray-700 flex items-center justify-center shrink-0">
+                                            <Settings size={20} />
+                                        </div>
+                                        <div>
+                                            <h3 className="text-lg font-black text-gray-900 leading-tight">Select Power Action</h3>
+                                            <p className="text-xs text-gray-500 font-medium">Choose grid state to apply to target feeders</p>
+                                        </div>
+                                    </div>
+
+                                    {/* 3 Circular Action Buttons */}
+                                    <div className="grid grid-cols-3 gap-3 sm:gap-4 pt-2">
+                                        {/* POWER ON */}
+                                        <div className="flex flex-col items-center text-center gap-3">
+                                            <div className="relative">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setPowerForm(prev => ({ ...prev, status: "on", isActive: true }))}
+                                                    className={`w-20 h-20 sm:w-24 sm:h-24 rounded-full flex items-center justify-center transition-all focus:outline-none ${
+                                                        powerForm.status === "on"
+                                                            ? "bg-emerald-500 text-white shadow-xl shadow-emerald-400/40 ring-4 ring-emerald-300 ring-offset-4 ring-offset-white scale-105"
+                                                            : "bg-emerald-50 text-emerald-600 border border-emerald-200 hover:bg-emerald-100"
+                                                    }`}
+                                                    aria-pressed={powerForm.status === "on"}
+                                                >
+                                                    <Power size={32} className={powerForm.status === "on" ? "text-white" : "text-emerald-600"} />
+                                                </button>
+                                                {powerForm.status === "on" && (
+                                                    <div className="absolute top-0 right-0 w-6 h-6 bg-emerald-600 text-white rounded-full flex items-center justify-center shadow-md border-2 border-white">
+                                                        <Check size={13} strokeWidth={3} />
                                                     </div>
                                                 )}
                                             </div>
-                                        );
-                                    })}
+                                            <div className="space-y-1">
+                                                <p className="text-xs sm:text-sm font-black text-gray-900">Power On</p>
+                                                <span className="inline-block px-2.5 py-1 rounded-full text-[10px] sm:text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-100">
+                                                    Restore power supply
+                                                </span>
+                                            </div>
+                                        </div>
+
+                                        {/* POWER OFF */}
+                                        <div className="flex flex-col items-center text-center gap-3">
+                                            <div className="relative">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setPowerForm(prev => ({ ...prev, status: "off", isActive: false }))}
+                                                    className={`w-20 h-20 sm:w-24 sm:h-24 rounded-full flex items-center justify-center transition-all focus:outline-none ${
+                                                        powerForm.status === "off"
+                                                            ? "bg-rose-500 text-white shadow-xl shadow-rose-400/40 ring-4 ring-rose-300 ring-offset-4 ring-offset-white scale-105"
+                                                            : "bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100"
+                                                    }`}
+                                                    aria-pressed={powerForm.status === "off"}
+                                                >
+                                                    <Power size={32} className={powerForm.status === "off" ? "text-white" : "text-rose-600"} />
+                                                </button>
+                                                {powerForm.status === "off" && (
+                                                    <div className="absolute top-0 right-0 w-6 h-6 bg-rose-600 text-white rounded-full flex items-center justify-center shadow-md border-2 border-white">
+                                                        <Check size={13} strokeWidth={3} />
+                                                    </div>
+                                                )}
+                                            </div>
+                                            <div className="space-y-1">
+                                                <p className="text-xs sm:text-sm font-black text-gray-900">Power Off</p>
+                                                <span className="inline-block px-2.5 py-1 rounded-full text-[10px] sm:text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-100">
+                                                    Cut power supply
+                                                </span>
+                                            </div>
+                                        </div>
+
+                                        {/* MAINTENANCE */}
+                                        <div className="flex flex-col items-center text-center gap-3">
+                                            <div className="relative">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setPowerForm(prev => ({ ...prev, status: "maintenance", isActive: false }))}
+                                                    className={`w-20 h-20 sm:w-24 sm:h-24 rounded-full flex items-center justify-center transition-all focus:outline-none ${
+                                                        powerForm.status === "maintenance"
+                                                            ? "bg-slate-800 text-white shadow-xl shadow-slate-700/30 ring-4 ring-slate-400 ring-offset-4 ring-offset-white scale-105"
+                                                            : "bg-slate-100 text-slate-700 border border-slate-200 hover:bg-slate-200"
+                                                    }`}
+                                                    aria-pressed={powerForm.status === "maintenance"}
+                                                >
+                                                    <Wrench size={30} className={powerForm.status === "maintenance" ? "text-white" : "text-slate-700"} />
+                                                </button>
+                                                {powerForm.status === "maintenance" && (
+                                                    <div className="absolute top-0 right-0 w-6 h-6 bg-slate-900 text-white rounded-full flex items-center justify-center shadow-md border-2 border-white">
+                                                        <Check size={13} strokeWidth={3} />
+                                                    </div>
+                                                )}
+                                            </div>
+                                            <div className="space-y-1">
+                                                <p className="text-xs sm:text-sm font-black text-gray-900">Maintenance</p>
+                                                <span className="inline-block px-2.5 py-1 rounded-full text-[10px] sm:text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200">
+                                                    Set for maintenance
+                                                </span>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* Inputs for restoration time and maintenance reason */}
+                                    <div className="pt-4 border-t border-gray-100 space-y-4">
+                                        <div>
+                                            <label className="block text-xs font-black text-gray-500 uppercase tracking-wider mb-2">
+                                                {powerForm.status === "on"
+                                                    ? "Expected Outage Time (Optional)"
+                                                    : powerForm.status === "off"
+                                                        ? "Expected Restoration Time"
+                                                        : "Maintenance Completion Time"}
+                                                {powerForm.status !== "on" && <span className="text-red-500 ml-1">*</span>}
+                                            </label>
+                                            <div className="relative">
+                                                <Clock className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={17} />
+                                                <input
+                                                    type="datetime-local"
+                                                    required={powerForm.status !== "on"}
+                                                    value={powerForm.status === "on" ? powerForm.expectedOutageTime : powerForm.expectedRestoreTime}
+                                                    onChange={e => setPowerForm(prev => ({
+                                                        ...prev,
+                                                        expectedOutageTime: powerForm.status === "on" ? e.target.value : prev.expectedOutageTime,
+                                                        expectedRestoreTime: powerForm.status !== "on" ? e.target.value : prev.expectedRestoreTime,
+                                                    }))}
+                                                    className="w-full py-3 pl-11 pr-4 bg-gray-50 border border-gray-200 rounded-2xl text-sm font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500 transition-all"
+                                                />
+                                            </div>
+                                        </div>
+
+                                        {/* Reason — required for ALL operations */}
+                                        <div>
+                                            <label className="block text-xs font-black text-gray-500 uppercase tracking-wider mb-2">
+                                                Reason for this operation <span className="text-red-500 ml-0.5">*</span>
+                                            </label>
+                                            <textarea
+                                                rows={2}
+                                                maxLength={500}
+                                                value={powerForm.reason}
+                                                onChange={e => setPowerForm(prev => ({ ...prev, reason: e.target.value }))}
+                                                placeholder="Enter the reason for this power operation..."
+                                                className="w-full p-3 bg-gray-50 border border-gray-200 rounded-2xl text-sm font-semibold text-gray-800 outline-none focus:ring-2 focus:ring-blue-500 transition-all resize-none"
+                                            />
+                                            <p className="text-[10px] text-gray-400 text-right mt-1">
+                                                {(powerForm.reason || "").length}/500
+                                            </p>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* Right: Action Summary (col-span-5) */}
+                                <div className="lg:col-span-5 bg-white rounded-3xl border border-gray-100 shadow-sm p-6 md:p-8 space-y-6">
+                                    <div className="flex items-center gap-3">
+                                        <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                                            <FileText size={20} />
+                                        </div>
+                                        <div>
+                                            <h3 className="text-lg font-black text-gray-900 leading-tight">Action Summary</h3>
+                                        </div>
+                                    </div>
+
+                                    <div className="space-y-4">
+                                        <div className="flex items-center justify-between">
+                                            <span className="text-sm font-bold text-gray-700">Selected Feeders:</span>
+                                            <span className="w-6 h-6 rounded-full bg-blue-100 text-blue-700 text-xs font-black flex items-center justify-center">
+                                                {selectedFeeders.length}
+                                            </span>
+                                        </div>
+
+                                        {selectedFeeders.length === 0 ? (
+                                            <p className="text-xs text-gray-400 italic py-2">
+                                                No feeders selected. Please pick up to 5 feeders from the Target Feeders panel.
+                                            </p>
+                                        ) : (
+                                            <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                                                {selectedFeederObjects.map(f => (
+                                                    <div key={f._id} className="flex items-center gap-2 text-xs font-bold text-gray-800">
+                                                        <CheckCircle2 size={16} className="text-emerald-500 shrink-0" />
+                                                        <span>{cleanFeederName(f.name)}</span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+
+                                        <div className="pt-2 border-t border-gray-100 flex items-center justify-between text-sm">
+                                            <span className="font-bold text-gray-700">Action:</span>
+                                            <span className="inline-flex items-center gap-1.5 font-black">
+                                                {powerForm.status === "on" && (
+                                                    <>
+                                                        <Zap size={16} className="text-emerald-500 fill-emerald-500" />
+                                                        <span className="text-emerald-600">Power On</span>
+                                                    </>
+                                                )}
+                                                {powerForm.status === "off" && (
+                                                    <>
+                                                        <Power size={16} className="text-rose-500" />
+                                                        <span className="text-rose-600">Power Off</span>
+                                                    </>
+                                                )}
+                                                {powerForm.status === "maintenance" && (
+                                                    <>
+                                                        <Wrench size={16} className="text-slate-700" />
+                                                        <span className="text-slate-800">Maintenance</span>
+                                                    </>
+                                                )}
+                                            </span>
+                                        </div>
+
+                                        {/* Dynamic Notice Box */}
+                                        <div className={`p-4 rounded-2xl flex items-start gap-3 border ${
+                                            powerForm.status === "on"
+                                                ? "bg-emerald-50/80 border-emerald-200/80 text-emerald-900"
+                                                : powerForm.status === "off"
+                                                    ? "bg-rose-50/80 border-rose-200/80 text-rose-900"
+                                                    : "bg-slate-50 border-slate-200 text-slate-800"
+                                        }`}>
+                                            <CheckCircle2 size={18} className={`shrink-0 mt-0.5 ${
+                                                powerForm.status === "on" ? "text-emerald-600" : powerForm.status === "off" ? "text-rose-600" : "text-slate-600"
+                                            }`} />
+                                            <p className="text-xs font-semibold leading-relaxed">
+                                                {powerForm.status === "on" && "This action will restore power to the selected feeders."}
+                                                {powerForm.status === "off" && "This action will cut power supply to the selected feeders."}
+                                                {powerForm.status === "maintenance" && "This action will place the selected feeders in maintenance mode."}
+                                            </p>
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
 
-                            <div className="p-6 bg-gray-50 rounded-[2rem] border border-gray-100 space-y-4">
-                                <p className="text-xs font-black text-gray-400 uppercase tracking-widest ml-1">Grid Operational Status</p>
-                                <div className="flex flex-col sm:flex-row gap-4">
+                            {/* ── Bottom Bar ── */}
+                            <div className="bg-white rounded-3xl border border-gray-100 shadow-sm p-5 md:p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                                {/* Safety Notice */}
+                                <div className="flex items-center gap-3 bg-blue-50/80 border border-blue-100/80 rounded-2xl px-4 py-3 flex-1">
+                                    <ShieldCheck size={20} className="text-blue-600 shrink-0" />
+                                    <p className="text-xs text-blue-900">
+                                        <strong className="font-black">Safety Notice:</strong> Please confirm your action. This change will affect live operations.
+                                    </p>
+                                </div>
+
+                                {/* Buttons */}
+                                <div className="flex items-center gap-3 self-end md:self-auto shrink-0">
                                     <button
                                         type="button"
-                                        onClick={() => setPowerForm({ ...powerForm, status: "on", isActive: true })}
-                                        className={`flex-1 p-5 rounded-2xl font-black text-sm uppercase flex items-center justify-center gap-3 border transition-all ${powerForm.status === "on" ? 'bg-green-600 text-white border-green-700 shadow-xl shadow-green-200' : 'bg-green-50 text-green-600 border-green-100'}`}
+                                        onClick={() => {
+                                            setSelectedFeeders([]);
+                                            setPowerForm(prev => ({ ...prev, reason: "" }));
+                                            setMessage({ text: "", type: "" });
+                                        }}
+                                        className="px-6 py-3 rounded-2xl font-bold text-sm bg-white hover:bg-gray-100 text-gray-700 border border-gray-200 transition-all"
                                     >
-                                        POWER ON
+                                        Cancel
                                     </button>
+
                                     <button
                                         type="button"
-                                        onClick={() => setPowerForm({ ...powerForm, status: "off", isActive: false })}
-                                        className={`flex-1 p-5 rounded-2xl font-black text-sm uppercase flex items-center justify-center gap-3 border transition-all ${powerForm.status === "off" ? 'bg-black text-white border-black shadow-xl shadow-gray-400' : 'bg-gray-100 text-gray-400 border-gray-100 hover:border-gray-200'}`}
+                                        disabled={selectedFeeders.length === 0 || actionLoading}
+                                        onClick={() => {
+                                            if (selectedFeeders.length === 0) {
+                                                setMessage({ text: "Please select at least one feeder", type: "error" });
+                                                return;
+                                            }
+                                            if (powerForm.status === "off" || powerForm.status === "maintenance") {
+                                                setShowConfirmDialog(true);
+                                            } else {
+                                                handleUpdatePower({ preventDefault: () => {} });
+                                            }
+                                        }}
+                                        style={{ backgroundColor: selectedFeeders.length === 0 || actionLoading ? "#93c5fd" : "#2563eb" }}
+                                        className="w-full sm:w-auto px-8 py-3.5 rounded-2xl font-black text-sm text-white shadow-lg shadow-blue-500/30 transition-all flex items-center justify-center gap-2.5 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-600 cursor-pointer"
                                     >
-                                        POWER OFF
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setPowerForm({ ...powerForm, status: "maintenance", isActive: false })}
-                                        className={`flex-1 p-5 rounded-2xl font-black text-sm uppercase flex items-center justify-center gap-3 border transition-all ${powerForm.status === "maintenance" ? 'bg-red-600 text-white border-red-700 shadow-xl shadow-red-200' : 'bg-red-50 text-red-600 border-red-100'}`}
-                                    >
-                                        MAINTENANCE
+                                        {actionLoading ? (
+                                            <>
+                                                <Loader2 size={18} className="animate-spin text-white" />
+                                                <span className="text-white">Applying Status Change…</span>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <Zap size={18} className="fill-white text-white" />
+                                                <span className="text-white font-black">Apply Status Change</span>
+                                                <ArrowRight size={18} className="text-white" />
+                                            </>
+                                        )}
                                     </button>
                                 </div>
                             </div>
 
-                            <div>
-                                <label className="block text-xs font-black text-gray-400 uppercase tracking-widest mb-2 ml-1">
-                                    {powerForm.status === "on" ? "Expected Outage Time" : powerForm.status === "off" ? "Expected Restoration Time" : "Maintenance Completion Time"} <span className="text-red-500">*</span>
-                                </label>
-                                <div className="relative">
-                                    <Clock className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={20} />
-                                    <input
-                                        type="datetime-local"
-                                        required={powerForm.status !== "on"}
-                                        value={powerForm.status === "on" ? powerForm.expectedOutageTime : (powerForm.status === "maintenance" ? powerForm.expectedRestoreTime : powerForm.expectedRestoreTime)}
-                                        onChange={(e) => setPowerForm({
-                                            ...powerForm,
-                                            expectedOutageTime: powerForm.status === "on" ? e.target.value : powerForm.expectedOutageTime,
-                                            expectedRestoreTime: powerForm.status !== "on" ? e.target.value : powerForm.expectedRestoreTime
-                                        })}
-                                        className={`w-full p-5 pl-12 bg-gray-50 border rounded-2xl focus:ring-2 outline-none transition-all font-bold placeholder:text-gray-300 ${!(powerForm.status === "on" ? powerForm.expectedOutageTime : powerForm.expectedRestoreTime) && message.type === 'error' ? 'border-red-300 focus:ring-red-500' : 'border-gray-100 focus:ring-blue-500'}`}
-                                    />
-                                </div>
-                                <p className="text-[10px] text-gray-400 mt-2 ml-1">Mandatory: Visible to all users on their main dashboard.</p>
-                            </div>
+                            {/* ── Confirmation Dialog ── */}
+                            {showConfirmDialog && (
+                                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+                                    <div className="bg-white rounded-[2.5rem] p-8 shadow-2xl max-w-md w-full space-y-6 animate-in fade-in zoom-in-95 duration-200">
+                                        <div className="flex items-center gap-4">
+                                            <div className={`w-14 h-14 rounded-2xl flex items-center justify-center ${powerForm.status === "off" ? "bg-red-100" : "bg-gray-100"}`}>
+                                                {powerForm.status === "off"
+                                                    ? <X size={28} className="text-red-600" />
+                                                    : <WrenchIcon size={26} className="text-gray-700" />
+                                                }
+                                            </div>
+                                            <div>
+                                                <h3 className="text-lg font-black text-gray-900">Confirm {powerForm.status === "off" ? "Power Off" : "Maintenance"}</h3>
+                                                <p className="text-sm text-gray-500 font-medium">This action affects live grid users.</p>
+                                            </div>
+                                        </div>
 
-                            {powerForm.status === "maintenance" && (
-                                <div>
-                                    <label className="block text-xs font-black text-gray-400 uppercase tracking-widest mb-2 ml-1">
-                                        Maintenance Reason
-                                    </label>
-                                    <textarea
-                                        rows={3}
-                                        value={powerForm.reason}
-                                        onChange={(e) => setPowerForm({ ...powerForm, reason: e.target.value })}
-                                        className="w-full p-4 bg-gray-50 border rounded-2xl focus:ring-2 outline-none transition-all font-bold placeholder:text-gray-300 border-gray-100 focus:ring-blue-500"
-                                        placeholder="Enter maintenance reason"
-                                    />
+                                        <div className="p-4 bg-gray-50 rounded-2xl space-y-2">
+                                            <p className="text-xs font-black text-gray-400 uppercase tracking-widest">Affected Feeders</p>
+                                            <div className="flex flex-wrap gap-2">
+                                                {selectedFeederObjects.map(f => (
+                                                    <span key={f._id} className="text-xs font-bold bg-white border border-gray-200 px-2.5 py-1 rounded-xl text-gray-800">
+                                                        {cleanFeederName(f.name)}
+                                                    </span>
+                                                ))}
+                                            </div>
+                                        </div>
+
+                                        <div className="p-4 bg-amber-50 border border-amber-100 rounded-2xl">
+                                            <p className="text-xs font-bold text-amber-800">
+                                                ⚠️ Applying <strong>{powerForm.status.toUpperCase()}</strong> will immediately affect all users connected to these {selectedFeeders.length} feeder{selectedFeeders.length > 1 ? "s" : ""}. This cannot be undone automatically.
+                                            </p>
+                                        </div>
+
+                                        {powerForm.reason?.trim() && (
+                                            <div className="p-4 bg-blue-50 border border-blue-100 rounded-2xl">
+                                                <p className="text-[10px] font-black text-blue-400 uppercase tracking-widest mb-1">Reason</p>
+                                                <p className="text-xs font-semibold text-blue-900 break-words leading-relaxed">
+                                                    {powerForm.reason.trim()}
+                                                </p>
+                                            </div>
+                                        )}
+
+                                        <div className="flex gap-3 pt-2">
+                                            <button
+                                                type="button"
+                                                disabled={actionLoading}
+                                                onClick={() => setShowConfirmDialog(false)}
+                                                className="flex-1 py-3.5 px-6 rounded-2xl font-black text-sm bg-gray-100 text-gray-700 hover:bg-gray-200 active:scale-[0.98] transition-all focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-gray-400 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed text-center"
+                                            >
+                                                Cancel
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={actionLoading}
+                                                onClick={async () => {
+                                                    if (actionLoading) return;
+                                                    setShowConfirmDialog(false);
+                                                    await handleUpdatePower({ preventDefault: () => {} });
+                                                }}
+                                                style={{
+                                                    backgroundColor: actionLoading
+                                                        ? (powerForm.status === "off" ? "#f87171" : "#4b5563")
+                                                        : (powerForm.status === "off" ? "#dc2626" : "#000000"),
+                                                    color: "#ffffff"
+                                                }}
+                                                className={`flex-1 py-3.5 px-6 rounded-2xl font-black text-sm text-white shadow-lg ${
+                                                    powerForm.status === "off"
+                                                        ? "shadow-red-500/25 hover:bg-red-700 focus:ring-red-600"
+                                                        : "shadow-black/25 hover:bg-neutral-800 focus:ring-black"
+                                                } transition-all flex items-center justify-center gap-2.5 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-offset-2 cursor-pointer`}
+                                            >
+                                                {actionLoading ? (
+                                                    <>
+                                                        <Loader2 size={18} className="animate-spin text-white" />
+                                                        <span className="text-white font-black">Applying…</span>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        {powerForm.status === "off" ? (
+                                                            <X size={18} className="text-white stroke-[2.5]" />
+                                                        ) : (
+                                                            <Wrench size={18} className="text-white" />
+                                                        )}
+                                                        <span className="text-white font-black">
+                                                            Confirm {powerForm.status === "off" ? "Power Off" : "Maintenance"}
+                                                        </span>
+                                                    </>
+                                                )}
+                                            </button>
+                                        </div>
+                                    </div>
                                 </div>
                             )}
-
-                            <button
-                                type="submit"
-                                disabled={actionLoading}
-                                className="w-full py-5 rounded-[2rem] font-black bg-black text-white shadow-xl shadow-gray-400 hover:bg-gray-900 active:scale-[0.98] transition-all flex items-center justify-center gap-3 disabled:opacity-75 submit-btn"
-                            >
-                                {actionLoading ? <Loader2 className="animate-spin" size={20} /> : "APPLY STATUS CHANGE"}
-                            </button>
-                        </form>
-                    </div>
-                )}
+                        </div>
+                    );
+                })()}
 
                 {/* TAB: REPORTS */}
                 {activeTab === "reports" && !isLoading && (
@@ -957,6 +1622,54 @@ const AdminDashboard = () => {
                                 </p>
                             </div>
                         )}
+                        {/* Reports Summary KPI Cards */}
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                            <div className="bg-white p-5 rounded-3xl border border-gray-100 shadow-sm flex items-center gap-3">
+                                <div className="p-3 bg-amber-50 rounded-2xl text-amber-600 shrink-0">
+                                    <AlertTriangle size={20} />
+                                </div>
+                                <div>
+                                    <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Unresolved</p>
+                                    <p className="text-xl font-black text-amber-600">
+                                        {stats?.unresolvedReports ?? stats?.pendingReports ?? reports.filter(r => r.status !== 'Resolved').length}
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="bg-white p-5 rounded-3xl border border-gray-100 shadow-sm flex items-center gap-3">
+                                <div className="p-3 bg-blue-50 rounded-2xl text-blue-600 shrink-0">
+                                    <FileText size={20} />
+                                </div>
+                                <div>
+                                    <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Total Reports</p>
+                                    <p className="text-xl font-black text-gray-900">
+                                        {stats?.totalReports ?? reports.length}
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="bg-white p-5 rounded-3xl border border-gray-100 shadow-sm flex items-center gap-3">
+                                <div className="p-3 bg-emerald-50 rounded-2xl text-emerald-600 shrink-0">
+                                    <CheckCircle2 size={20} />
+                                </div>
+                                <div>
+                                    <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Resolved</p>
+                                    <p className="text-xl font-black text-emerald-600">
+                                        {reports.filter(r => r.status === 'Resolved').length}
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="bg-white p-5 rounded-3xl border border-gray-100 shadow-sm flex items-center gap-3">
+                                <div className="p-3 bg-purple-50 rounded-2xl text-purple-600 shrink-0">
+                                    <Clock size={20} />
+                                </div>
+                                <div>
+                                    <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Pending</p>
+                                    <p className="text-xl font-black text-purple-600">
+                                        {reports.filter(r => r.status === 'Pending').length}
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+
                         <div className="relative max-w-md mb-8">
                             <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
                             <input
@@ -1049,12 +1762,19 @@ const AdminDashboard = () => {
                                                 </span>
                                             </td>
                                             <td className="p-6">
-                                                {report.status !== 'Resolved' && (
+                                                {report.status !== 'Resolved' ? (
                                                     <button
                                                         onClick={() => handleUpdateReportStatus(report._id, "Resolved")}
                                                         className="p-2 bg-black text-white rounded-xl hover:bg-gray-900 transition-all font-bold text-xs px-4 whitespace-nowrap submit-btn"
                                                     >
                                                         RESOLVE
+                                                    </button>
+                                                ) : (
+                                                    <button
+                                                        onClick={() => handleUpdateReportStatus(report._id, "In Progress")}
+                                                        className="p-2 bg-gray-100 text-gray-700 hover:bg-gray-200 border border-gray-200 rounded-xl transition-all font-bold text-xs px-4 whitespace-nowrap"
+                                                    >
+                                                        REOPEN
                                                     </button>
                                                 )}
                                             </td>

@@ -39,28 +39,41 @@ const getMetricFailure = (metric, error) => ({
   message: error?.message || "Metric unavailable"
 });
 
-const toActivity = ({ type, title, description, timestamp, company, resourceType, resourceId, source }) => ({
+const toActivity = ({ type, title, description, timestamp, company, actor, resourceType, resourceId, source }) => ({
   type,
   title,
   description,
   timestamp,
   company: company ? { _id: company._id, name: company.name, code: company.code } : null,
+  actor: actor ? { _id: actor._id, fullName: actor.fullName, email: actor.email, role: actor.role } : null,
   resourceType,
   resourceId,
   source
 });
 
-const getActivitySnapshot = async () => {
+const resolveRangeCutoff = (range) => {
+  const now = Date.now();
+  if (range === "24h") return new Date(now - 24 * 60 * 60 * 1000);
+  if (range === "7d") return new Date(now - 7 * 24 * 60 * 60 * 1000);
+  if (range === "30d") return new Date(now - 30 * 24 * 60 * 60 * 1000);
+  return null;
+};
+
+const getActivitySnapshot = async (options = {}) => {
+  const cutoff = resolveRangeCutoff(options.range);
+  const tsQuery = cutoff ? { timestamp: { $gte: cutoff } } : {};
+  const createdQuery = cutoff ? { createdAt: { $gte: cutoff } } : {};
+
   const [timelineResult, auditResult, companyResult, userResult, feederResult, lgaResult, wardResult, reportResult, notificationResult] = await Promise.allSettled([
-    ActivityTimeline.find({}).sort({ timestamp: -1 }).limit(50).populate("companyId", "name code").lean(),
-    Audit.find({}).sort({ timestamp: -1 }).limit(50).populate("companyId", "name code").lean(),
-    Company.find({}).sort({ createdAt: -1 }).limit(20).select("name shortName code status createdAt").lean(),
-    User.find({}).sort({ createdAt: -1 }).limit(30).select("fullName email role companyId createdAt").populate("companyId", "name code").lean(),
-    Feeder.find({}).sort({ createdAt: -1 }).limit(15).select("name companyId createdAt").populate("companyId", "name code").lean(),
-    LGA.find({}).sort({ createdAt: -1 }).limit(15).select("name companyId createdAt").populate("companyId", "name code").lean(),
-    Ward.find({}).sort({ createdAt: -1 }).limit(15).select("name wardName companyId createdAt").populate("companyId", "name code").lean(),
-    Report.find({}).sort({ createdAt: -1 }).limit(15).select("fullName issueType status companyId createdAt").populate("companyId", "name code").lean(),
-    Notification.find({}).sort({ createdAt: -1 }).limit(15).select("title method companyId createdAt").populate("companyId", "name code").lean()
+    ActivityTimeline.find(tsQuery).sort({ timestamp: -1 }).limit(50).populate("companyId", "name code").lean(),
+    Audit.find(tsQuery).sort({ timestamp: -1 }).limit(50).populate("companyId", "name code").populate("performedBy", "fullName email role").lean(),
+    Company.find(createdQuery).sort({ createdAt: -1 }).limit(20).select("name shortName code status createdAt").lean(),
+    User.find(createdQuery).sort({ createdAt: -1 }).limit(30).select("fullName email role companyId createdAt").populate("companyId", "name code").lean(),
+    Feeder.find(createdQuery).sort({ createdAt: -1 }).limit(15).select("name companyId createdAt").populate("companyId", "name code").lean(),
+    LGA.find(createdQuery).sort({ createdAt: -1 }).limit(15).select("name companyId createdAt").populate("companyId", "name code").lean(),
+    Ward.find(createdQuery).sort({ createdAt: -1 }).limit(15).select("name wardName companyId createdAt").populate("companyId", "name code").lean(),
+    Report.find(createdQuery).sort({ createdAt: -1 }).limit(15).select("fullName issueType status companyId createdAt").populate("companyId", "name code").lean(),
+    Notification.find(createdQuery).sort({ createdAt: -1 }).limit(15).select("title method companyId createdAt").populate("companyId", "name code").lean()
   ]);
 
   const activities = [];
@@ -69,12 +82,12 @@ const getActivitySnapshot = async () => {
   };
 
   append(timelineResult, (item) => toActivity({ type: item.activityType, title: item.title, description: item.description || item.title, timestamp: item.timestamp, company: item.companyId, resourceType: item.resourceType, resourceId: item.resourceId, source: "activity-timeline" }));
-  append(auditResult, (item) => toActivity({ type: item.actionType || item.action, title: item.action || item.actionType, description: item.description || item.reason || item.action, timestamp: item.timestamp, company: item.companyId, resourceType: item.resourceType, resourceId: item.resourceId, source: "audit" }));
+  append(auditResult, (item) => toActivity({ type: item.actionType || item.action, title: item.action || item.actionType, description: item.description || item.reason || item.action, timestamp: item.timestamp, company: item.companyId, actor: item.performedBy, resourceType: item.resourceType, resourceId: item.resourceId, source: "audit" }));
   append(companyResult, (item) => toActivity({ type: item.status === "active" ? "company-activated" : "company-created", title: item.status === "active" ? "Company activated" : "Company created", description: `${item.name} was added to the platform`, timestamp: item.createdAt, company: item, resourceType: "company", resourceId: item._id, source: "company" }));
   append(userResult, (item) => {
     const adminRole = ["platform-owner", "company-super-admin", "super-admin"].includes(item.role);
     const operatorRole = ["admin", "regional-admin"].includes(item.role);
-    return toActivity({ type: adminRole ? "super-admin-created" : operatorRole ? "admin-created" : "user-registered", title: adminRole ? "Super Admin created" : operatorRole ? "Admin created" : "User registered", description: `${item.fullName} joined as ${item.role}`, timestamp: item.createdAt, company: item.companyId, resourceType: "user", resourceId: item._id, source: "user" });
+    return toActivity({ type: adminRole ? "super-admin-created" : operatorRole ? "admin-created" : "user-registered", title: adminRole ? "Super Admin created" : operatorRole ? "Admin created" : "User registered", description: `${item.fullName} joined as ${item.role}`, timestamp: item.createdAt, company: item.companyId, actor: item, resourceType: "user", resourceId: item._id, source: "user" });
   });
   append(feederResult, (item) => toActivity({ type: "feeder-created", title: "Feeder created", description: `${item.name} was added`, timestamp: item.createdAt, company: item.companyId, resourceType: "feeder", resourceId: item._id, source: "feeder" }));
   append(lgaResult, (item) => toActivity({ type: "lga-created", title: "LGA created", description: `${item.name} was added`, timestamp: item.createdAt, company: item.companyId, resourceType: "lga", resourceId: item._id, source: "lga" }));
@@ -181,10 +194,11 @@ const getPlatformMonitoring = async () => {
   };
 };
 
-export const getPlatformMissionControl = async () => {
-  return getCachedResult("platform-mission-control", async () => {
+export const getPlatformMissionControl = async (options = {}) => {
+  const cacheKey = `platform-mission-control:${options.range || "all"}`;
+  return getCachedResult(cacheKey, async () => {
     const [activityResult, alertsResult, monitoringResult] = await Promise.allSettled([
-      getActivitySnapshot(),
+      getActivitySnapshot(options),
       getPlatformAlerts(),
       getPlatformMonitoring()
     ]);
@@ -203,12 +217,13 @@ export const getPlatformMissionControl = async () => {
 
 export const getPlatformDashboardOverview = async () => {
   return getCachedResult("platform-dashboard-overview", async () => {
-    const [companyResult, userResult, reportResult, notificationResult] = await Promise.allSettled([
+    const [companyResult, userResult, feederResult, openIncidentResult, reportResult, notificationResult] = await Promise.allSettled([
       Company.aggregate([
         {
           $group: {
             _id: null,
             totalCompanies: { $sum: 1 },
+            nonArchivedCompanies: { $sum: { $cond: [{ $ne: ["$status", "archived"] }, 1, 0] } },
             activeCompanies: { $sum: { $cond: [{ $eq: ["$status", "active"] }, 1, 0] } },
             suspendedCompanies: { $sum: { $cond: [{ $eq: ["$status", "suspended"] }, 1, 0] } }
           }
@@ -228,6 +243,8 @@ export const getPlatformDashboardOverview = async () => {
           }
         }
       ]),
+      Feeder.countDocuments({ isActive: { $ne: false }, status: { $ne: "inactive" } }),
+      Report.countDocuments({ status: { $ne: "Resolved" } }),
       Report.countDocuments(),
       Notification.countDocuments()
     ]);
@@ -238,19 +255,32 @@ export const getPlatformDashboardOverview = async () => {
     const userMetrics = userResult.status === "fulfilled" ? userResult.value[0] || {} : null;
 
     if (companyMetrics) {
-      metrics.totalCompanies = companyMetrics.totalCompanies;
-      metrics.activeCompanies = companyMetrics.activeCompanies;
-      metrics.suspendedCompanies = companyMetrics.suspendedCompanies;
+      metrics.totalCompanies = companyMetrics.totalCompanies ?? 0;
+      metrics.nonArchivedCompanies = companyMetrics.nonArchivedCompanies ?? 0;
+      metrics.activeCompanies = companyMetrics.activeCompanies ?? 0;
+      metrics.suspendedCompanies = companyMetrics.suspendedCompanies ?? 0;
     } else {
       errors.push(getMetricFailure("companies", companyResult.reason));
     }
 
     if (userMetrics) {
-      metrics.totalUsers = userMetrics.totalUsers;
-      metrics.totalSuperAdmins = userMetrics.totalSuperAdmins;
-      metrics.totalAdmins = userMetrics.totalAdmins;
+      metrics.totalUsers = userMetrics.totalUsers ?? 0;
+      metrics.totalSuperAdmins = userMetrics.totalSuperAdmins ?? 0;
+      metrics.totalAdmins = userMetrics.totalAdmins ?? 0;
     } else {
       errors.push(getMetricFailure("users", userResult.reason));
+    }
+
+    if (feederResult.status === "fulfilled") {
+      metrics.activeFeeders = feederResult.value;
+    } else {
+      errors.push(getMetricFailure("activeFeeders", feederResult.reason));
+    }
+
+    if (openIncidentResult.status === "fulfilled") {
+      metrics.openIncidents = openIncidentResult.value;
+    } else {
+      errors.push(getMetricFailure("openIncidents", openIncidentResult.reason));
     }
 
     if (reportResult.status === "fulfilled") {
@@ -266,7 +296,7 @@ export const getPlatformDashboardOverview = async () => {
     }
 
     const databaseReady = mongoose.connection.readyState === 1;
-    metrics.platformStatus = errors.length === 0 ? "Healthy" : "Degraded";
+    metrics.platformStatus = !databaseReady ? "Critical" : errors.length === 0 ? "Healthy" : "Degraded";
     metrics.databaseStatus = databaseReady ? "Healthy" : "Unavailable";
     metrics.apiStatus = "Healthy";
 
@@ -407,13 +437,14 @@ const buildCompanyScorecard = async () => {
 };
 
 export const getPlatformDashboardAnalytics = async (options = {}) => {
-  return getCachedResult("platform-dashboard", async () => {
+  const cacheKey = `platform-dashboard:${options.range || "all"}`;
+  return getCachedResult(cacheKey, async () => {
     const [companyMetrics, companyScorecards, healthSnapshot, overview, missionControl] = await Promise.all([
       getPlatformDashboardMetrics(),
       buildCompanyScorecard(),
       getPlatformHealthSnapshot(),
       getPlatformDashboardOverview(),
-      getPlatformMissionControl()
+      getPlatformMissionControl(options)
     ]);
 
     const scorecards = Array.isArray(companyScorecards) ? companyScorecards : [];

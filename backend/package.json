@@ -6,6 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "prod": "set NODE_ENV=production&& node server.js",
+    "free:port": "node scripts/freePort.js",
+    "predev": "node scripts/freePort.js",
     "dev": "nodemon server.js",
     "geocode:kano-wards": "node scripts/geocodeKanoWards.js",
     "import:kano-feeders": "node scripts/importKanoFeeders.js",
@@ -15,7 +17,8 @@
     "doctor": "node scripts/doctor.js",
     "verify": "node scripts/verify.js",
     "prepare-release": "node scripts/prepare-release.js",
-    "migrate:tenant": "node scripts/migrateToTenant.js"
+    "migrate:tenant": "node scripts/migrateToTenant.js",
+    "test:cache": "node test/redisCaching.test.js"
   },
   "keywords": [],
   "author": "",
@@ -33,6 +36,7 @@
     "express-rate-limit": "^7.5.1",
     "firebase-admin": "^13.7.0",
     "helmet": "^8.1.0",
+    "ioredis": "^6.0.0",
     "jsonwebtoken": "^9.0.3",
     "mongodb": "^7.1.0",
     "mongoose": "^9.2.3",

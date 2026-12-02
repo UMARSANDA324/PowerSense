@@ -6,6 +6,9 @@ import sendEmail from "../utils/sendEmail.js";
 import crypto from "crypto";
 import Ward from "../models/Location/Ward.js";
 import Feeder from "../models/Location/Feeder.js";
+import State from "../models/Location/State.js";
+import LGA from "../models/Location/LGA.js";
+import Country from "../models/Location/Country.js";
 import mongoose from "mongoose";
 import { normalizeRole, getRoleDisplayInfo, getPermissionsForRole } from "../config/identityConfig.js";
 import { getDefaultCompany } from "../services/tenantResolver.js";
@@ -45,6 +48,65 @@ export const registerUser = async (req, res) => {
 
   // Normalize email
   email = email.toLowerCase().trim();
+
+  // Validate dependent location hierarchy (Country -> State -> LGA)
+  if (lga && !state) {
+    return res.status(400).json({ message: "State must be selected before selecting an LGA" });
+  }
+  if (state && !country) {
+    return res.status(400).json({ message: "Country must be selected before selecting a state" });
+  }
+
+  if (country) {
+    try {
+      const countryRecord = await Country.findOne({
+        $or: [
+          { name: { $regex: new RegExp(`^${country.trim()}$`, "i") } },
+          ...(mongoose.Types.ObjectId.isValid(country) ? [{ _id: country }] : [])
+        ],
+        isActive: { $ne: false },
+        status: { $ne: "inactive" }
+      });
+      if (!countryRecord) {
+        return res.status(400).json({ message: "Invalid or inactive country selected" });
+      }
+      country = countryRecord.name;
+
+      if (state) {
+        const stateRecord = await State.findOne({
+          $or: [
+            { name: { $regex: new RegExp(`^${state.trim()}$`, "i") } },
+            ...(mongoose.Types.ObjectId.isValid(state) ? [{ _id: state }] : [])
+          ],
+          country: countryRecord._id,
+          isActive: { $ne: false },
+          status: { $ne: "inactive" }
+        });
+        if (!stateRecord) {
+          return res.status(400).json({ message: "Invalid state selected for the chosen country" });
+        }
+        state = stateRecord.name;
+
+        if (lga) {
+          const lgaRecord = await LGA.findOne({
+            $or: [
+              { name: { $regex: new RegExp(`^${lga.trim()}$`, "i") } },
+              ...(mongoose.Types.ObjectId.isValid(lga) ? [{ _id: lga }] : [])
+            ],
+            state: stateRecord._id,
+            isActive: { $ne: false }
+          });
+          if (!lgaRecord) {
+            return res.status(400).json({ message: "Invalid LGA selected for the chosen state" });
+          }
+          lga = lgaRecord.name;
+        }
+      }
+    } catch (locErr) {
+      console.error("[Register] Error validating location hierarchy:", locErr);
+      return res.status(500).json({ message: "Error validating location hierarchy" });
+    }
+  }
 
   try {
     const userExists = await User.findOne({ email });
@@ -163,7 +225,7 @@ export const getUserProfile = async (req, res) => {
 
   let companyData = null;
   if (normalizedRole !== "platform-owner" && user.companyId) {
-    companyData = await Company.findById(user.companyId).select("name shortName code logo").lean();
+    companyData = await Company.findById(user.companyId).select("name shortName code logo branding profile coverageStates coverageCountry").lean();
   }
   
   // Platform metadata
@@ -229,7 +291,7 @@ export const getUserProfile = async (req, res) => {
       name: companyData.name,
       shortName: companyData.shortName,
       code: companyData.code,
-      logo: companyData.logo || null
+      logo: companyData.logo || companyData.branding?.logo || companyData.profile?.logo || null
     },
     notificationPreference: user.notificationPreference,
     displayName: normalizedRole === "platform-owner" ? "Platform Owner" : user.fullName,
@@ -368,35 +430,111 @@ export const updateUserProfile = async (req, res) => {
     }
     if (body.businessType) user.businessType = body.businessType;
     if (body.businessRiskScore !== undefined) user.businessRiskScore = Number(body.businessRiskScore) || 0;
-    if (body.lga) user.lga = body.lga;
-    if (body.state) user.state = body.state;
 
-    if (body.ward) {
-      user.ward = body.ward;
-      // Automatically resolve feeder based on new ward safely
-      try {
-        const ref = parseResourceRef(body.ward);
-        const wardQuery = ref.isObjectId
-          ? { _id: ref.id }
-          : { $or: [{ name: ref.name }, { wardName: ref.name }, { id: ref.name }] };
-        const wardObj = await Ward.findOne(wardQuery);
-        if (wardObj) {
-          const feederObj = await Feeder.findOne({
+    // --- GEOGRAPHIC HIERARCHY VALIDATION & FEEDER AUTO-RESOLUTION ---
+    if (body.state) {
+      const stateTrimmed = String(body.state).trim();
+
+      // 1. If user is assigned to a company, validate that state is in company.coverageStates
+      if (user.companyId) {
+        const company = await Company.findById(user.companyId);
+        if (company && Array.isArray(company.coverageStates) && company.coverageStates.length > 0) {
+          const stateDocs = await State.find({
             $or: [
-              { wards: wardObj._id },
-              { wardIds: wardObj._id },
-              { ward: wardObj._id },
-              { communityIds: wardObj._id }
+              { _id: { $in: company.coverageStates.filter(st => isValidObjectId(st)).map(st => toObjectId(st)) } },
+              { name: { $in: company.coverageStates.map(st => (typeof st === "string" ? st : st?.name)).filter(Boolean) } }
             ]
-          });
-          if (feederObj) {
-            user.feeder = feederObj.name;
-            console.log(`Auto-updated feeder to: ${feederObj.name} for ward: ${body.ward}`);
+          }).select("_id name").lean();
+
+          const allowedNames = stateDocs.map(s => s.name.toLowerCase());
+          const allowedIds = stateDocs.map(s => s._id.toString());
+          const isAllowed = allowedNames.includes(stateTrimmed.toLowerCase()) || allowedIds.includes(stateTrimmed);
+
+          if (!isAllowed) {
+            return res.status(400).json({
+              message: `Selected state '${stateTrimmed}' is outside your company's authorized coverage states.`
+            });
           }
         }
-      } catch (err) {
-        console.error("Auto-feeder update error:", err);
       }
+
+      // 2. Resolve State document
+      const stateObj = await State.findOne({
+        $or: [
+          ...(isValidObjectId(stateTrimmed) ? [{ _id: stateTrimmed }] : []),
+          { name: { $regex: new RegExp(`^${stateTrimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") } }
+        ]
+      });
+
+      if (stateObj) {
+        user.state = stateObj.name;
+
+        // 3. If LGA is provided, validate that it belongs to this state
+        if (body.lga) {
+          const lgaTrimmed = String(body.lga).trim();
+          const lgaObj = await LGA.findOne({
+            state: stateObj._id,
+            $or: [
+              ...(isValidObjectId(lgaTrimmed) ? [{ _id: lgaTrimmed }] : []),
+              { name: { $regex: new RegExp(`^${lgaTrimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") } }
+            ]
+          });
+
+          if (!lgaObj) {
+            return res.status(400).json({
+              message: `LGA '${lgaTrimmed}' does not belong to State '${stateObj.name}'.`
+            });
+          }
+
+          user.lga = lgaObj.name;
+
+          // 4. If Ward/Area is provided, validate that it belongs to this LGA
+          if (body.ward) {
+            const wardTrimmed = String(body.ward).trim();
+            const wardObj = await Ward.findOne({
+              lga: lgaObj._id,
+              $or: [
+                ...(isValidObjectId(wardTrimmed) ? [{ _id: wardTrimmed }] : []),
+                { name: { $regex: new RegExp(`^${wardTrimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") } },
+                { wardName: { $regex: new RegExp(`^${wardTrimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") } }
+              ]
+            });
+
+            if (!wardObj) {
+              return res.status(400).json({
+                message: `Area/Ward '${wardTrimmed}' does not belong to LGA '${lgaObj.name}'.`
+              });
+            }
+
+            user.ward = wardObj.name;
+
+            // 5. Automatically resolve feeder based on new ward safely
+            try {
+              const feederObj = await Feeder.findOne({
+                $or: [
+                  { wards: wardObj._id },
+                  { wardIds: wardObj._id },
+                  { ward: wardObj._id },
+                  { communityIds: wardObj._id }
+                ]
+              });
+              if (feederObj) {
+                user.feeder = feederObj.name;
+                console.log(`Auto-updated feeder to: ${feederObj.name} for ward: ${wardObj.name}`);
+              }
+            } catch (err) {
+              console.error("Auto-feeder update error:", err);
+            }
+          }
+        }
+      } else {
+        user.state = stateTrimmed;
+        if (body.lga) user.lga = body.lga;
+        if (body.ward) user.ward = body.ward;
+      }
+    } else {
+      if (body.lga) user.lga = body.lga;
+      if (body.ward) user.ward = body.ward;
     }
 
     // Handle FCM token if included in a full update
@@ -444,11 +582,24 @@ export const updateUserProfile = async (req, res) => {
       navigationTarget = "/dashboard";
     }
 
+    let companyData = null;
+    if (normalizedRole !== "platform-owner" && populatedUser.companyId) {
+      const cDoc = await Company.findById(populatedUser.companyId).select("name shortName code logo branding profile coverageStates coverageCountry").lean();
+      if (cDoc) {
+        companyData = {
+          ...cDoc,
+          logo: cDoc.logo || cDoc.branding?.logo || cDoc.profile?.logo || null
+        };
+      }
+    }
+
     res.json({
       _id: populatedUser._id,
       fullName: populatedUser.fullName,
       email: populatedUser.email,
       role: populatedUser.role,
+      companyId: populatedUser.companyId,
+      company: companyData,
       phone: populatedUser.phone || "",
       state: populatedUser.state || "",
       lga: populatedUser.lga || "",
@@ -525,15 +676,17 @@ export const loginUser = async (req, res) => {
       });
     }
 
-    // Task 5: Block Admin/SuperAdmin login for suspended companies
+    // Task 5: Block Admin/SuperAdmin login for suspended or archived companies
     const adminRoles = ["admin", "super-admin", "company-super-admin", "regional-admin"];
     if (adminRoles.includes(user.role) && user.companyId) {
       const userCompanyDoc = await Company.findById(user.companyId).select("status name suspension");
-      if (userCompanyDoc && userCompanyDoc.status === "suspended") {
+      if (userCompanyDoc && ["suspended", "archived"].includes(userCompanyDoc.status)) {
         return res.status(403).json({
           success: false,
-          message: `Access denied. Your company (${userCompanyDoc.name}) has been suspended. Please contact the Platform Owner.`,
-          code: "COMPANY_SUSPENDED",
+          message: userCompanyDoc.status === "archived"
+            ? `Access denied. Your company (${userCompanyDoc.name}) has been archived. Please contact the Platform Owner.`
+            : `Access denied. Your company (${userCompanyDoc.name}) has been suspended. Please contact the Platform Owner.`,
+          code: userCompanyDoc.status === "archived" ? "COMPANY_ARCHIVED" : "COMPANY_SUSPENDED",
           suspensionReason: userCompanyDoc.suspension?.reason || "No reason provided",
           suspendedAt: userCompanyDoc.suspension?.suspendedAt
         });
@@ -626,7 +779,7 @@ export const loginUser = async (req, res) => {
     let companyData = null;
     if (normalizedRole !== "platform-owner" && user.companyId) {
       try {
-        companyData = await Company.findById(user.companyId).select("name shortName code logo").lean();
+        companyData = await Company.findById(user.companyId).select("name shortName code logo branding profile").lean();
       } catch (e) {
         console.warn(`[Login] Error finding company by ID (${user.companyId}):`, e.message);
       }
@@ -650,7 +803,7 @@ export const loginUser = async (req, res) => {
         feeder: user.feeder,
         assignedFeeders: user.assignedFeeders || [],
         companyId: user.companyId || companyData?._id,
-        company: companyData ? { _id: companyData._id, name: companyData.name, shortName: companyData.shortName, code: companyData.code, logo: companyData.logo || null } : null,
+        company: companyData ? { _id: companyData._id, name: companyData.name, shortName: companyData.shortName, code: companyData.code, logo: companyData.logo || companyData.branding?.logo || companyData.profile?.logo || null } : null,
         notificationPreference: user.notificationPreference,
         lastLogin: user.lastLogin,
         displayName: normalizedRole === "platform-owner" ? "Platform Owner" : user.fullName,
