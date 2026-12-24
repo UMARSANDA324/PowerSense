@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://nikola.name.ng/sitemap.xml

@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import Navbar from "./components/Navbar";
 import BottomNav from "./components/BottomNav";
 import AppRoutes from "./routes/AppRoutes";
+import PublicPageSeo from "./components/PublicPageSeo";
 import Toast from "./components/Toast";
 import socket from "./services/socket";
 import { useAuth } from "./context/AuthContext";
@@ -97,6 +98,7 @@ function App() {
 
   return (
     <div className="flex flex-col min-h-screen">
+      <PublicPageSeo />
       {!hideGlobalNav && <Navbar />}
 
       {/* Notifications overlay */}
