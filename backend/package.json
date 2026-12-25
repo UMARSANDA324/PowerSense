@@ -18,7 +18,8 @@
     "verify": "node scripts/verify.js",
     "prepare-release": "node scripts/prepare-release.js",
     "migrate:tenant": "node scripts/migrateToTenant.js",
-    "test:cache": "node test/redisCaching.test.js"
+    "test:cache": "node test/redisCaching.test.js",
+    "test:chat": "node --test test/chatAssistantTruth.test.js"
   },
   "keywords": [],
   "author": "",
