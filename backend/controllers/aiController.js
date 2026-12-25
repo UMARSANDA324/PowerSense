@@ -14,7 +14,10 @@ export const analyzeReport = asyncHandler(async (req, res) => {
 // @route POST /api/ai/assistant
 // @access Protected (optional)
 export const assistant = asyncHandler(async (req, res) => {
-  const { question } = req.body;
+  const { question } = req.body || {};
+  if (typeof question !== "string" || !question.trim() || question.length > 1000) {
+    return res.status(400).json({ success: false, message: "Provide a question of 1–1000 characters." });
+  }
   const context = req.body.context || {};
   const result = await chatAssistant({ userQuery: question, context, user: req.user });
   res.json({ success: true, result });
