@@ -196,116 +196,28 @@ const getHeuristicReportAnalysis = (report) => {
  * Analyzes an outage report using the official Google Gemini API (or high-fidelity local fallback).
  */
 export const analyzeReportWithAI = async (reportId) => {
+  // Report narratives may contain personal information. Keep classification
+  // local until a separate reviewed, redacted provider integration is approved.
   try {
     const report = await Report.findById(reportId);
     if (!report) throw new Error("Report not found");
-
-    // Standard high-fidelity fallback if key is missing or placeholder
-    if (!isValidGeminiKey(GEMINI_KEY)) {
-      const fallback = getHeuristicReportAnalysis(report);
-      report.aiClassification = fallback.classification;
-      report.severity = fallback.severity;
-      report.aiSummary = fallback.summary;
-      await report.save();
-
-      return {
-        classification: fallback.classification,
-        severity: fallback.severity,
-        summary: fallback.summary,
-        insights: `[Local AI Engine] Likely Causes: ${fallback.likelyCauses.join(", ")}. Suggested Maintenance: ${fallback.suggestedActions.join(", ")}`
-      };
-    }
-
-    const promptText = `Analyze this electricity incident report for the Litha platform:
-- Issue Type: ${report.issueType}
-- Description: ${report.description}
-- Area: ${report.area}
-- Feeder: ${report.feeder}
-
-You MUST return a raw, valid JSON object matching this exact schema:
-{
-  "classification": "Power Outage" | "Low Voltage" | "Transformer Fault" | "Cable Issue" | "Other",
-  "severity": "low" | "medium" | "high" | "critical",
-  "summary": "Brief 1-sentence description under 20 words",
-  "likelyCauses": ["Cause 1", "Cause 2"],
-  "suggestedActions": ["Action 1", "Action 2"]
-}
-Do not include any markdown tags, backticks (\`\`\`json), or conversational preambles. Output raw JSON only.`;
-
-    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${GEMINI_KEY}`;
-    
-    const response = await axios.post(geminiUrl, {
-      contents: [
-        {
-          parts: [
-            {
-              text: promptText
-            }
-          ]
-        }
-      ]
-    }, {
-      headers: { "Content-Type": "application/json" },
-      timeout: 8000
-    });
-
-    const candidateText = response?.data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!candidateText) {
-      throw new Error("Empty response from Gemini API");
-    }
-
-    const cleanedJson = cleanJSONString(candidateText);
-    const parsed = JSON.parse(cleanedJson);
-
-    report.aiClassification = parsed.classification || report.issueType || "Other";
-    report.severity = parsed.severity || "medium";
-    report.aiSummary = parsed.summary || report.description;
+    const fallback = getHeuristicReportAnalysis(report);
+    report.aiClassification = fallback.classification;
+    report.severity = fallback.severity;
+    report.aiSummary = fallback.summary;
     await report.save();
-
-    return {
-      classification: report.aiClassification,
-      severity: report.severity,
-      summary: report.aiSummary,
-      insights: `Likely Causes: ${(parsed.likelyCauses || []).join(", ")}. Suggested Maintenance: ${(parsed.suggestedActions || []).join(", ")}`
-    };
-
+    return { classification: fallback.classification, severity: fallback.severity,
+      summary: fallback.summary, insights: "Local classification; authorized staff must verify the report." };
   } catch (error) {
-    console.error(`[AI Service] Error analyzing report: ${error.message}. falling back to local heuristic model.`);
-    
-    // Graceful recovery: Fallback model
-    try {
-      const report = await Report.findById(reportId);
-      if (report) {
-        const fallback = getHeuristicReportAnalysis(report);
-        report.aiClassification = fallback.classification;
-        report.severity = fallback.severity;
-        report.aiSummary = fallback.summary;
-        await report.save();
-
-        return {
-          classification: fallback.classification,
-          severity: fallback.severity,
-          summary: fallback.summary,
-          insights: `[AI Fallback] Likely Causes: ${fallback.likelyCauses.join(", ")}. Suggested Maintenance: ${fallback.suggestedActions.join(", ")}`
-        };
-      }
-    } catch (innerError) {
-      console.error("[AI Service] Fallback failed:", innerError.message);
-    }
-
-    return {
-      classification: "Other",
-      severity: "medium",
-      summary: "AI analysis unavailable at this time.",
-      insights: "Suggested Maintenance: Deploy standard check team to investigate."
-    };
+    console.error("Local report classification unavailable:", error.name);
+    return { classification: "Other", severity: "medium", summary: "Classification unavailable.", insights: "Staff review required." };
   }
 };
 
 /**
  * Customer grid chat. Record-backed deterministic answers are deliberately
  * independent of the configured generative provider (including provider failure).
- * The report classification/executive AI workflows remain unchanged.
+ * Report classification is local; executive AI remains separate.
  */
 export const chatAssistant = async ({ userQuery, context = {}, user = null }) => {
   const query = typeof userQuery === "string" ? userQuery.trim() : "";

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import cacheService, { buildGlobalKey, buildTenantKey, invalidateTenantPowerAndAdminCaches } from "../services/cacheService.js";
 import mongoose from "mongoose";
 import Country from "../models/Location/Country.js";
@@ -819,59 +820,39 @@ export const searchLocations = async (req, res) => {
 
 export const getFeeders = async (req, res) => {
   try {
-    const isAuthorized = req.user && ["super-admin", "admin", "platform-owner", "company-super-admin"].includes(req.user.role);
+    const role = req.user?.role || "public";
+    const detailed = ["super-admin", "admin", "regional-admin", "platform-owner", "company-super-admin"].includes(role);
     const tenantQuery = await buildTenantQuery(req);
-    const baseFilter = { isActive: { $ne: false }, ...tenantQuery };
-
-    // Support optional wardIds query parameter for location filtering
-    if (req.query?.wardIds) {
-      const wardIdList = String(req.query.wardIds).split(',').map(id => id.trim()).filter(Boolean);
-      if (wardIdList.length > 0) {
-        baseFilter.wards = { $in: wardIdList };
-      }
+    const baseFilter = { isActive: { $ne: false }, status: { $nin: ["archived", "inactive"] }, ...tenantQuery };
+    const rawWards = req.query?.wardIds;
+    let wards = [];
+    if (rawWards !== undefined && rawWards !== "") {
+      if (typeof rawWards !== "string" || rawWards.length > 2500) return res.status(400).json({ message: "Invalid ward filter" });
+      wards = [...new Set(rawWards.split(",").map(x => x.trim()).filter(Boolean))].sort();
+      if (wards.length > 100 || wards.some(x => !mongoose.Types.ObjectId.isValid(x))) return res.status(400).json({ message: "Invalid ward filter" });
+      if (wards.length) baseFilter.$or = [{ wards: { $in: wards } }, { wardIds: { $in: wards } }, { ward: { $in: wards } }, { communityIds: { $in: wards } }];
     }
-
-    // ADMIN ROLE: restrict to only the feeders explicitly assigned to this admin
-    if (req.user?.role === "admin") {
-      const assignedIds = (req.user.assignedFeeders || []).map((id) =>
-        id?._id ? id._id : id
-      );
-      baseFilter._id = { $in: assignedIds };
+    let assigned = [];
+    if (["admin","regional-admin"].includes(role)) {
+      assigned = (req.user.assignedFeeders || []).map(x => String(x?._id || x)).filter(x => mongoose.Types.ObjectId.isValid(x)).sort();
+      baseFilter._id = { $in: assigned };
     }
-
-    // Tenant-isolated cache key
-    const companyScope = tenantQuery.companyId ? tenantQuery.companyId.toString() : "platform";
-    const roleScope = req.user?.role === "admin"
-      ? (req.user.assignedFeeders || []).map(f => (f?._id || f).toString()).sort().join(',')
-      : (req.query?.wardIds || req.user?.role || "public");
-    const cacheKey = buildTenantKey(companyScope, "location", "feeders", roleScope);
-
+    if (req.user && role !== "platform-owner" && !tenantQuery.companyId) return res.json([]);
+    const scope = tenantQuery.companyId ? String(tenantQuery.companyId) : role === "public" ? "public" : "platform";
+    const fingerprint = crypto.createHash("sha256").update(JSON.stringify([role, detailed, wards, assigned])).digest("hex");
+    const cacheKey = buildTenantKey(scope, "location", "feeders-v2", fingerprint);
     const cached = await cacheService.get(cacheKey);
-    if (cached) {
-      return res.json(cached);
-    }
-
+    if (Array.isArray(cached)) return res.json(cached);
     const query = Feeder.find(baseFilter);
-    if (isAuthorized) {
-      query.select("+injectionSubstation");
-    }
-    const feeders = await query
-      .populate({
-        path: 'wards',
-        select: 'name lga',
-        populate: {
-          path: 'lga',
-          select: 'name state',
-          populate: { path: 'state', select: 'name' }
-        }
-      })
-      .sort({ name: 1 })
-      .lean();
-
+    if (detailed) query.select("+injectionSubstation");
+    else query.select("name displayName band voltageLevel color wards wardIds ward communityIds lgaId coordinates isActive status companyId");
+    const feeders = await query.populate({ path: "wards", select: "name lga", populate: { path: "lga", select: "name state",
+      populate: { path: "state", select: "name" } } }).sort({ name: 1, _id: 1 }).lean();
     cacheService.set(cacheKey, feeders, 120).catch(() => {});
-    res.json(feeders);
+    return res.json(feeders);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    console.error("Feeder catalog failed:", error.name);
+    return res.status(500).json({ message: "Unable to load feeders" });
   }
 };
 

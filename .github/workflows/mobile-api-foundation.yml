@@ -1,0 +1,61 @@
+name: Mobile API foundation
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  consumer-api-and-web:
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1}).ok'"
+          --health-interval 10s --health-timeout 5s --health-retries 12
+      redis:
+        image: redis:7.4
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+      - name: Rehearse consumer routes against disposable MongoDB and Redis
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          NIKOLA_TEST_MONGO_URI: mongodb://127.0.0.1:27017/nikola_mobile_qa
+          NIKOLA_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+        run: npm run test:mobile
+      - name: Existing backend regression suites (provider and database-free)
+        working-directory: backend
+        env:
+          NODE_ENV: test
+        run: npm run test:mobile-regression
+      - name: Install web dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Verify web contract and build
+        working-directory: frontend
+        run: |
+          npm run test:countdown
+          npm run test:query
+          npm run test:seo
+          npm run test:verified-status
+          npm run build

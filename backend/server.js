@@ -66,7 +66,8 @@ import { runtimeContextMiddleware } from "./services/runtimeContext.js";
 import { operationalScopeMiddleware } from "./services/operationalScope.js";
 import { runBootstrap } from "./services/bootstrapService.js";
 import { softProtect } from "./middleware/authMiddleware.js";
-import jwt from "jsonwebtoken";
+import { installRealtimeSession } from "./services/realtimeSession.js";
+import { enforceMobileSurface } from "./middleware/mobileSurface.js";
 import mongoose from "mongoose";
 import User from "./models/UserModel.js";
 import Company from "./models/Company.js";
@@ -147,32 +148,14 @@ const corsOptions = {
     callback(null, false);
   },
   methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization"],
+  allowedHeaders: ["Content-Type", "Authorization", "Idempotency-Key"],
   credentials: true,
 };
 
 const io = new Server(httpServer, { cors: corsOptions });
 setPlatformSocketServer(io);
 
-io.use(async (socket, next) => {
-  try {
-    const token = socket.handshake.auth?.token;
-    if (!token) return next(new Error("Authentication required"));
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const user = await User.findById(decoded.id).select("-password");
-    if (!user || !user.isActive) return next(new Error("Socket user unavailable"));
-    if (user.role !== "platform-owner" && user.companyId) {
-      const company = await Company.findById(user.companyId).select("status");
-      if (company && ["suspended", "archived"].includes(company.status)) {
-        return next(new Error("Company access unavailable"));
-      }
-    }
-    socket.user = user;
-    next();
-  } catch (error) {
-    next(new Error("Socket authentication failed"));
-  }
-});
+installRealtimeSession(io);
 
 // --- Middleware stack ---
 app.use(helmet({
@@ -214,6 +197,7 @@ app.use((req, res, next) => {
 });
 
 app.use(softProtect);
+app.use(enforceMobileSurface);
 app.use(softTenantMiddleware);
 app.use(runtimeContextMiddleware);
 app.use(operationalScopeMiddleware);
@@ -282,24 +266,6 @@ if (process.env.NODE_ENV === "production") {
 // --- Error handling ---
 app.use(notFound);
 app.use(errorHandler);
-
-// --- Socket.io real-time events ---
-io.on("connection", (socket) => {
-  console.log(`[Socket] Client connected: ${socket.id}`);
-  const user = socket.user;
-  socket.join(`user_${user._id}`);
-  socket.join(`role_${user.role}`);
-  if (user.companyId) socket.join(`company_${user.companyId}`);
-  if (user.ward) socket.join(`ward_${user.ward}`);
-  if (user.lga) socket.join(`lga_${user.lga}`);
-  if (user.state) socket.join(`state_${user.state}`);
-  if (user.feeder) socket.join(`feeder_${user.feeder}`);
-  (user.assignedFeeders || []).forEach((feeder) => socket.join(`feeder_${feeder}`));
-  socket.on("join", () => {});
-  socket.on("disconnect", () => {
-    console.log(`[Socket] Client disconnected: ${socket.id}`);
-  });
-});
 
 // --- Initialize Application ---
 

@@ -123,6 +123,9 @@ const userSchema = new mongoose.Schema(
             }
         ],
 
+        authVersion: { type: Number, default: 0 },
+        otpAttempts: { type: Number, default: 0 },
+        otpRequestedAt: Date,
         resetPasswordToken: String,
         resetPasswordExpire: Date,
         otpCode: String,
@@ -149,6 +152,7 @@ userSchema.pre("save", async function () {
         return;
     }
 
+    if (!this.isNew) this.authVersion = Number(this.authVersion || 0) + 1;
     const salt = await bcrypt.genSalt(10);
     this.password = await bcrypt.hash(this.password, salt);
 });

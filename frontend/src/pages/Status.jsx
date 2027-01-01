@@ -125,9 +125,11 @@ const Status = () => {
             fetchData();
         };
         socket.on("powerStatusUpdated", handlePowerUpdate);
+        socket.on("powerStatusInvalidated", handlePowerUpdate);
 
         return () => {
             socket.off("powerStatusUpdated", handlePowerUpdate);
+            socket.off("powerStatusInvalidated", handlePowerUpdate);
         };
     }, [user]);
 
@@ -434,7 +436,7 @@ const Status = () => {
                                             ? "Maintenance work is underway for your feeder."
                                             : powerStatus?.status === "off"
                                               ? "A power interruption is active in your feeder area."
-                                              : "No active restoration countdown is required."}
+                                              : powerStatus?.status === "on" ? "No active restoration countdown is required." : "Current status is unavailable."}
                                     </p>
                                 </div>
                                 <div className="bg-slate-50 rounded-[2rem] p-6 flex flex-col items-center justify-center text-center border border-slate-100">
@@ -502,7 +504,7 @@ const Status = () => {
                                         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
                                             <div className="bg-slate-50 p-4 rounded-3xl border border-slate-100">
                                                 <p className="text-[10px] uppercase tracking-widest text-slate-400">Maintenance Status</p>
-                                                <p className="mt-2 font-black text-slate-900 uppercase">{powerStatus?.status === "maintenance" ? "Active" : powerStatus?.status === "off" ? "Outage" : "None"}</p>
+                                                <p className="mt-2 font-black text-slate-900 uppercase">{powerStatus?.status === "maintenance" ? "Active" : powerStatus?.status === "off" ? "Outage" : powerStatus?.status === "on" ? "None" : "Unknown"}</p>
                                             </div>
                                             <div className="bg-slate-50 p-4 rounded-3xl border border-slate-100">
                                                 <p className="text-[10px] uppercase tracking-widest text-slate-400">Started</p>

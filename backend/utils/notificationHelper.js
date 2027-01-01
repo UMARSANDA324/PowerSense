@@ -1,6 +1,9 @@
 import Notification from "../models/Notification.js";
 import User from "../models/UserModel.js";
 import sendEmail from "./sendEmail.js";
+import DevicePushRegistration from "../models/DevicePushRegistration.js";
+import MobileSession from "../models/MobileSession.js";
+import { hashSecret } from "../services/mobileSessions.js";
 import { sendPushNotification } from "./pushNotificationHelper.js";
 import Feeder from "../models/Location/Feeder.js";
 import Ward from "../models/Location/Ward.js";
@@ -39,7 +42,7 @@ export const sendBulkNotifications = async ({
 }) => {
     try {
         const users = await User.find({ _id: { $in: userIds } }).select(
-            "_id role notificationPreference email phone deviceTokens companyId"
+            "_id role notificationPreference email phone deviceTokens companyId authVersion isActive"
         );
 
         const notificationPromises = users.map(async (user) => {
@@ -103,20 +106,37 @@ export const sendBulkNotifications = async ({
                 }
             }
 
-            // Handle Push delivery via FCM
-            if (preference === "push" && user.deviceTokens?.length > 0) {
+            // Web FCM remains backward compatible. Native notifications are bound to
+            // currently authorized sessions and carry only a neutral inbox hint.
+            if (preference === "push" && user.isActive !== false) {
                 try {
-                    const tokens = user.deviceTokens.map(dt => dt.token);
-                    await sendPushNotification(tokens, {
-                        title: userTitle,
-                        body: formattedMessage,
-                        data: {
-                            notificationId: notification._id.toString(),
-                            type: isCustom ? "announcement" : "system"
-                        }
-                    });
+                    const native = await DevicePushRegistration.find({ userId: user._id, companyId: user.companyId }).select("+token").lean();
+                    const sessions = await MobileSession.find({ userId: user._id, sessionId: { $in: native.map(x => x.sessionId) },
+                        authVersion: Number(user.authVersion || 0), revokedAt: null, expiresAt: { $gt: new Date() } }).select("sessionId").lean();
+                    const active = new Set(sessions.map(x => x.sessionId));
+                    const eligible = native.filter(x => active.has(x.sessionId));
+                    const webTokens = (user.deviceTokens || []).filter(x => x.deviceType !== "mobile" && x.token).map(x => x.token);
+                    // A token registered through the native API must never also be used as a legacy web token.
+                    const nativeOwned = await DevicePushRegistration.find({ tokenHash: { $in: webTokens.map(hashSecret) } }).select("tokenHash").lean();
+                    const nativeHashes = new Set(nativeOwned.map(x => x.tokenHash));
+                    const web = webTokens.filter(token => !nativeHashes.has(hashSecret(token)));
+                    const data = { notificationId: notification._id.toString(), type: isCustom ? "announcement" : "system" };
+                    if (web.length) {
+                        const response = await sendPushNotification(web, { title: userTitle, body: formattedMessage, data });
+                        if (response?.invalidTokens?.length) await User.updateOne({ _id: user._id },
+                            { $pull: { deviceTokens: { token: { $in: response.invalidTokens } } } });
+                    }
+                    if (eligible.length) {
+                        const response = await sendPushNotification(eligible.map(x => x.token), {
+                            title: "Nikola update", body: "Open Nikola to view the latest update.", data
+                        });
+                        if (response?.invalidTokens?.length) await DevicePushRegistration.deleteMany({
+                            userId: user._id, sessionId: { $in: eligible.map(x => x.sessionId) },
+                            tokenHash: { $in: response.invalidTokens.map(hashSecret) }
+                        });
+                    }
                 } catch (err) {
-                    console.error(`Failed to send push notification to user ${user._id}:`, err);
+                    console.error("Push delivery failed:", err.name);
                 }
             }
 

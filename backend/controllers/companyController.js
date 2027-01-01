@@ -860,6 +860,7 @@ export const updateCompanyLogoController = async (req, res) => {
                     logo: company.logo ?? null,
                     company
                 });
+                req.io.to(`consumer_company_${id}`).to(`operator_company_${id}`).emit("companyLogoInvalidated", { changed: true });
             }
             publishPlatformEvent({
                 type: "company.updated",

@@ -5,7 +5,7 @@ import Company from "../models/Company.js";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import jwt from "jsonwebtoken";
+import { authenticateAccessToken } from "../services/mobileSessions.js";
 import { fileURLToPath } from "url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -149,9 +149,10 @@ export const sendMessageController = async (req, res) => {
 
     if (req.io) {
       if (recipientType === "all_super_admins") {
-        req.io.emit("company.message.created", populated);
+        req.io.to("role_platform-owner").to("role_super-admin").to("role_company-super-admin").emit("company.message.created", { changed: true });
       } else if (companyId) {
-        req.io.to(`company_${companyId}`).emit("company.message.created", populated);
+        req.io.to(`company_${companyId}`).to(`operator_company_${companyId}`).emit("company.message.created", { changed: true });
+        if (finalRecipient) req.io.to(`user_${finalRecipient}`).emit("company.message.created", { changed: true });
       }
     }
 
@@ -370,9 +371,10 @@ export const sendVoiceMessageController = async (req, res) => {
 
     if (req.io) {
       if (recipientType === "all_super_admins") {
-        req.io.emit("company.message.created", populated);
+        req.io.to("role_platform-owner").to("role_super-admin").to("role_company-super-admin").emit("company.message.created", { changed: true });
       } else if (companyId) {
-        req.io.to(`company_${companyId}`).emit("company.message.created", populated);
+        req.io.to(`company_${companyId}`).to(`operator_company_${companyId}`).emit("company.message.created", { changed: true });
+        if (finalRecipient) req.io.to(`user_${finalRecipient}`).emit("company.message.created", { changed: true });
       }
     }
 
@@ -418,14 +420,9 @@ export const getVoiceAudioStreamController = async (req, res) => {
       return res.status(401).json({ success: false, message: "Authentication required to access audio resource" });
     }
 
-    let decoded;
-    try {
-      decoded = jwt.verify(token, process.env.JWT_SECRET);
-    } catch (err) {
-      return res.status(401).json({ success: false, message: "Invalid or expired token" });
-    }
-
-    const authUser = await User.findById(decoded.id).select("-password");
+    let auth;
+    try { auth = await authenticateAccessToken(token); } catch {}
+    const authUser = auth?.user;
     if (!authUser || !authUser.isActive) {
       return res.status(401).json({ success: false, message: "User unavailable" });
     }

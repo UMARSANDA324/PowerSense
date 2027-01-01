@@ -25,9 +25,9 @@ router.post("/", protect, createReport);
 router.get("/my", protect, getMyReports);
 
 // Admin — get all reports
-router.get("/", protect, getAllReports);
+router.get("/", protect, authorize("admin", "super-admin", "regional-admin", "company-super-admin"), getAllReports);
 
 // Admin — update status
-router.put("/:id/status", protect, authorize("admin", "super-admin"), updateReportStatus);
+router.put("/:id/status", protect, authorize("admin", "super-admin", "regional-admin", "company-super-admin"), updateReportStatus);
 
 export default router;

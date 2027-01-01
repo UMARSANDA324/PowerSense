@@ -25,7 +25,7 @@ export const startPredictionScheduler = (io, options = {}) => {
       const results = await predictionService.generatePredictions({ limit: 20 });
       schedulerHealth.prediction.lastRunAt = new Date().toISOString();
       schedulerHealth.prediction.lastError = null;
-      if (io) io.emit("predictions:updated", results);
+      if (io) io.emit("predictions:updated", { changed: true });
       console.log(`[Cron] Predictions generated: ${results.length}`);
     } catch (err) {
       schedulerHealth.prediction.status = "Warning";
