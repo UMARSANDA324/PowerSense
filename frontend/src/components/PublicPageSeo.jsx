@@ -25,8 +25,18 @@ export default function PublicPageSeo() {
     canonical.href = seo.canonical;
     document.head.appendChild(canonical);
 
+    // Google Search's site-name preference belongs only on the canonical home page.
+    // Keep it out of the shared SPA HTML and clean it up on route changes.
+    const website = seo.website ? document.createElement("script") : null;
+    if (website) {
+      website.type = "application/ld+json";
+      website.textContent = JSON.stringify(seo.website);
+      document.head.appendChild(website);
+    }
+
     return () => {
       canonical.remove();
+      website?.remove();
       document.title = initialTitle;
       if (description && initialDescription !== undefined) {
         description.content = initialDescription;

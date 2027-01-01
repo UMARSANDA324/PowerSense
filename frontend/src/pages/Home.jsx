@@ -32,6 +32,12 @@ const Home = () => {
   // Electricity provider identity (authoritative server resolution)
   const [provider, setProvider] = useState(user?.company || null);
   useEffect(() => {
+    // The provider endpoint requires authentication. A guest request can return
+    // 401 and the global API interceptor would redirect the public home page.
+    if (!user?._id) {
+      setProvider(null);
+      return;
+    }
     if (user?.company) setProvider(user.company);
     getMyProvider()
       .then((p) => {
@@ -82,6 +88,7 @@ const Home = () => {
   }, [isPowerOn, isMaintenance, isPowerOff, status, user]);
 
   const displayName = user?.fullName || "Guest";
+  const FeederHeading = user ? "h1" : "h2";
   const getGreeting = () => {
     const hour = new Date().getHours();
     if (hour >= 5 && hour < 12) return "Good Morning";
@@ -100,30 +107,32 @@ const Home = () => {
             <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight truncate">
               {getGreeting()}, {displayName}
             </h2>
-            <CompanyBadge prefix="Served by" company={provider} variant="header" className="!py-0" />
+            {user && <CompanyBadge prefix="Served by" company={provider} variant="header" className="!py-0" />}
             <p className="text-xs text-slate-400 font-semibold tracking-wide">Welcome back to Nikola.</p>
           </div>
         </div>
 
         {/* ===== ABOVE THE FOLD: GUEST MODE BANNER ===== */}
         {!user && (
-          <div className="w-full bg-blue-600 text-white p-6 rounded-3xl shadow-lg flex items-center justify-between animate-in fade-in duration-300">
-            <div className="flex items-center gap-4">
-              <div className="bg-white/20 p-2 rounded-xl">
-                <Lock size={20} />
+          <section aria-labelledby="nikola-home-heading" className="w-full bg-blue-600 text-white p-6 rounded-3xl shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-in fade-in duration-300">
+            <div className="flex items-start gap-4">
+              <div className="bg-white/20 p-2 rounded-xl shrink-0">
+                <Lock size={20} aria-hidden="true" />
               </div>
-              <div>
-                <p className="font-black text-sm uppercase tracking-widest">Guest Mode</p>
-                <p className="text-xs opacity-90">Login to unlock feeder intelligence</p>
+              <div className="min-w-0 space-y-2">
+                <p className="font-black text-xs uppercase tracking-widest">Guest Mode</p>
+                <h1 id="nikola-home-heading" className="text-xl sm:text-2xl font-black leading-tight">Nikola: Electricity Supply and Feeder Status in Nigeria</h1>
+                <p className="text-sm leading-relaxed">Check recorded feeder status and outage information, and report electricity issues in supported areas. Coverage and data availability depend on participating electricity providers.</p>
+                <Link to="/about-us" className="inline-block text-sm font-semibold underline underline-offset-4 hover:text-blue-100">About Nikola</Link>
               </div>
             </div>
             <Link
               to="/login"
-              className="bg-white text-blue-600 px-5 py-2 rounded-xl font-bold text-xs uppercase hover:bg-blue-50 transition-all"
+              className="self-start sm:self-center shrink-0 bg-white text-blue-600 px-5 py-2 rounded-xl font-bold text-xs uppercase hover:bg-blue-50 transition-all"
             >
               Login
             </Link>
-          </div>
+          </section>
         )}
 
         {/* ===== ABOVE THE FOLD: FEEDER STATUS HERO ===== */}
@@ -144,9 +153,9 @@ const Home = () => {
                 <Zap size={14} className="text-blue-600" />
                 Assigned Feeder
               </div>
-              <h1 className="text-3xl font-black text-slate-900 tracking-tight">
+              <FeederHeading className="text-3xl font-black text-slate-900 tracking-tight">
                 {assignedFeederName || "Not Configured"}
-              </h1>
+              </FeederHeading>
               <p className="text-sm font-semibold text-slate-500">
                 Area: {user?.ward || user?.lga || user?.state || "Unknown"}
               </p>
