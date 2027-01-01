@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "test:countdown": "node ./src/utils/countdownEngine.test.js",
     "test:query": "node ./test/tanstackQuery.test.js",
-    "test:seo": "node --test ./test/publicPageSeo.test.js"
+    "test:seo": "node --test ./test/publicPageSeo.test.js",
+    "test:verified-status": "node --test test/verifiedPowerStatus.test.js"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.107.1",

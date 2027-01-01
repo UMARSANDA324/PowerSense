@@ -92,7 +92,7 @@ const PowerCountdownInner = ({
   
   const countdown = useCountdownEngine(targetTime, mode, memoizedOnExpire);
   const modeLabel = getModeLabel(mode);
-  const statusLabel = mode === "available" ? "ON" : mode === "outage" ? "OFF" : mode === "maintenance" ? "MAINTENANCE" : "ON";
+  const statusLabel = mode === "available" ? "ON" : mode === "outage" ? "OFF" : mode === "maintenance" ? "MAINTENANCE" : status === "on" ? "ON" : "UNKNOWN";
 
   const formattedTarget = targetTime ? targetTime.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "TBD";
   const resolveUpdatedByName = (actor) => {
@@ -115,7 +115,7 @@ const PowerCountdownInner = ({
         <div>
           <span className="text-xs uppercase tracking-widest text-slate-400">{modeLabel.statusText}</span>
           <div className={`mt-3 inline-flex items-center rounded-3xl px-4 py-3 text-lg font-black ${mode === "available" ? "bg-green-50 text-green-800" : mode === "outage" ? "bg-red-50 text-red-800" : mode === "maintenance" ? "bg-yellow-50 text-yellow-800" : "bg-slate-100 text-slate-500"}`}>
-            {mode === "available" ? "🟢 ON" : mode === "outage" ? "🔴 OFF" : mode === "maintenance" ? "🟡 MAINTENANCE" : "🟢 ON"}
+            {mode === "available" ? "🟢 ON" : mode === "outage" ? "🔴 OFF" : mode === "maintenance" ? "🟡 MAINTENANCE" : status === "on" ? "🟢 ON (RECORDED)" : "UNKNOWN"}
           </div>
         </div>
 
@@ -147,7 +147,7 @@ const PowerCountdownInner = ({
 
       {mode === "none" ? (
         <div className="mt-6 rounded-3xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-slate-600">
-          <p className="text-xl font-semibold text-slate-900">{modeLabel.empty}</p>
+          <p className="text-xl font-semibold text-slate-900">{status === "unknown" ? "No verified current status or restoration time is available." : modeLabel.empty}</p>
         </div>
       ) : (
         <div className="mt-6 grid gap-4 sm:grid-cols-2">

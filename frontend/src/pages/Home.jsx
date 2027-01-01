@@ -7,6 +7,7 @@ import { useDashboard } from "../context/DashboardProvider";
 import FemaleAvatar from "../components/FemaleAvatar";
 import { SkeletonGrid } from "../components/SkeletonLoader";
 import PowerCountdown from "../components/PowerCountdown";
+import { resolveDisplayedStatus } from "../utils/verifiedPowerStatus";
 import { formatLastUpdated } from "../utils/dateConverter";
 import { getMyProvider } from "../services/authService";
 
@@ -50,8 +51,7 @@ const Home = () => {
   }, [user?._id, user?.company]);
 
   // ===== POWER STATUS DERIVATION =====
-  const rawStatus = (powerStatus?.status || (powerStatus?.isActive ? "on" : "off")).toLowerCase();
-  const status = rawStatus === "maintenance" ? "maintenance" : rawStatus === "off" ? "off" : "on";
+  const status = resolveDisplayedStatus(powerStatus, powerError);
   const isPowerOn = status === "on";
   const isMaintenance = status === "maintenance";
   const isPowerOff = status === "off";
@@ -68,18 +68,18 @@ const Home = () => {
 
     // Add insights based on available data (status, lastUpdated, etc.)
     if (isPowerOn) {
-      insightList.push("Your feeder has remained stable today.");
+      insightList.push("Last recorded feeder status: power on.");
     } else if (isMaintenance) {
-      insightList.push("No emergency maintenance has been reported.");
+      insightList.push("Last recorded feeder status: maintenance.");
     } else if (isPowerOff) {
-      insightList.push("Nikola is monitoring your feeder for restoration updates.");
+      insightList.push("Last recorded feeder status: power off.");
     }
 
-    insightList.push("Network conditions remain stable.");
-    insightList.push("Nikola continues monitoring for operator updates.");
+    if (status === "unknown") insightList.push("No verified current feeder status is available.");
+    else insightList.push("Check the recorded update time. Schedules may change.");
 
     return insightList.slice(0, 3);
-  }, [isPowerOn, isMaintenance, isPowerOff, user]);
+  }, [isPowerOn, isMaintenance, isPowerOff, status, user]);
 
   const displayName = user?.fullName || "Guest";
   const getGreeting = () => {
@@ -135,7 +135,7 @@ const Home = () => {
               ? "border-green-100 shadow-green-100/20"
               : isMaintenance
               ? "border-yellow-100 shadow-yellow-100/20"
-              : "border-red-100 shadow-red-100/20"
+              : isPowerOff ? "border-red-100 shadow-red-100/20" : "border-slate-100"
           }`}
         >
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 relative z-10">
@@ -166,11 +166,11 @@ const Home = () => {
                         ? "bg-green-500 text-white"
                         : isMaintenance
                         ? "bg-yellow-500 text-white"
-                        : "bg-red-500 text-white"
+                        : isPowerOff ? "bg-red-500 text-white" : "bg-slate-400 text-white"
                     }`}
                   >
                     <span className="w-2.5 h-2.5 rounded-full bg-white animate-pulse" />
-                    {status === "on" ? "ONLINE" : status === "maintenance" ? "MAINTENANCE" : "OFFLINE"}
+                    {status === "on" ? "ON (RECORDED)" : status === "maintenance" ? "MAINTENANCE" : status === "off" ? "OFF (RECORDED)" : "UNKNOWN"}
                   </div>
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1.5">
                     Last Updated: {formatLastUpdated(powerStatus?.lastUpdated)}

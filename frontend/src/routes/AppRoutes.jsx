@@ -16,6 +16,7 @@ const Login = lazy(() => import("../pages/Login.jsx"));
 const ForgotPassword = lazy(() => import("../pages/ForgotPassword.jsx"));
 const Dashboard = lazy(() => import("../pages/Dashboard.jsx"));
 const AIDashboard = lazy(() => import("../pages/AIDashboard.jsx"));
+const DeleteAccount = lazy(() => import("../pages/DeleteAccount.jsx"));
 const AboutUs = lazy(() => import("../pages/AboutUs.jsx"));
 const SuperAdminDashboard = lazy(() => import("../pages/SuperAdminDashboard.jsx"));
 const PlatformOwnerPortal = lazy(() => import("../pages/PlatformOwnerPortal.jsx"));
@@ -32,6 +33,7 @@ const AppRoutes = () => (
     <Routes>
       {/* Public routes */}
       <Route path="/" element={<Home />} />
+      <Route path="/delete-account" element={<DeleteAccount />} />
       <Route path="/about-us" element={<AboutUs />} />
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />

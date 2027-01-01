@@ -110,7 +110,7 @@ const AboutUs = () => {
                         </div>
 
                         <div className="space-y-3">
-                            <h4 className="font-black text-xs text-blue-600 uppercase tracking-widest">4. Privacy and Data Protection</h4>
+                            <h4 className="font-black text-xs text-blue-600 uppercase tracking-widest">4. Privacy and Data Protection</h4><a href="/delete-account" className="text-blue-700 underline">Request account and data deletion</a>
                             <p className="text-sm text-gray-600 font-medium leading-relaxed">
                                 Your location and contact data are used exclusively for localized power notifications and service improvements. We do not sell your personal data to third parties.
                             </p>

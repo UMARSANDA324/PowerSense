@@ -101,8 +101,7 @@ const AllStatus = () => {
                 allowedFeeders = rawFeeders.filter((f) => {
                     if (userFeederName && f.name?.trim().toLowerCase() === userFeederName) return true;
                     if (userState && f.wards?.some((w) => w.lga?.state?.name?.toLowerCase().includes(userState))) return true;
-                    // If no explicit state, fallback to user's company tenant feeders returned by backend
-                    return true;
+                    return false;
                 });
             }
         }
@@ -113,15 +112,10 @@ const AllStatus = () => {
             const feederStatus = statuses.find(
                 (s) => s.feeder?._id === feeder._id || s.feeder === feeder._id
             );
-            let status = "Off";
-            if (feederStatus) {
-                status = feederStatus.status
-                    ? feederStatus.status.charAt(0).toUpperCase() + feederStatus.status.slice(1)
-                    : (feederStatus.isActive ? "On" : "Off");
-            } else {
-                status = "On"; // Default if no status record exists
+            let status = "Unknown";
+            if (feederStatus?.lastUpdated && feederStatus?.availability !== "unavailable" && ["on", "off", "maintenance"].includes(feederStatus.status)) {
+                status = feederStatus.status.charAt(0).toUpperCase() + feederStatus.status.slice(1);
             }
-
             return {
                 ...feeder,
                 status,
@@ -130,7 +124,7 @@ const AllStatus = () => {
                         hour: "2-digit",
                         minute: "2-digit"
                     })
-                    : "Live"
+                    : "Not recorded"
             };
         });
     }, [user, rawFeeders, rawStatuses]);
@@ -214,7 +208,8 @@ const AllStatus = () => {
     const activeFeedersCount = useMemo(() => {
         return enrichedFeeders.filter(f => f.status === "On").length;
     }, [enrichedFeeders]);
-    const systemStatusInfo = getStatusIcon(activeFeedersCount > 0 ? "On" : "Off");
+    const recordedFeedersCount = enrichedFeeders.filter(f => f.status !== "Unknown").length;
+    const systemStatusInfo = getStatusIcon(recordedFeedersCount === 0 ? "Unknown" : activeFeedersCount > 0 ? "On" : "Off");
 
     return (
         <div className="min-h-screen bg-gray-50 pb-20">
@@ -225,7 +220,7 @@ const AllStatus = () => {
                         <div>
                             <h1 className="text-3xl font-black text-gray-800 tracking-tight">Status</h1>
                             <p className="text-gray-500 mt-2 font-medium">
-                                View the real-time electricity status of all feeders in the system
+                                View the latest recorded electricity status for your available feeders
                             </p>
                         </div>
 
@@ -258,7 +253,7 @@ const AllStatus = () => {
                         <div>
                             <p className="text-sm text-blue-600 font-semibold">System Status</p>
                             <p className={`text-lg font-bold ${systemStatusInfo.textColor}`}>
-                                {activeFeedersCount} / {enrichedFeeders.length} Feeders Active
+                                {activeFeedersCount} recorded ON · {enrichedFeeders.length - recordedFeedersCount} unknown
                             </p>
                         </div>
                     </div>

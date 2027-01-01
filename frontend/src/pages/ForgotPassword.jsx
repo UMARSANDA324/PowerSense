@@ -60,8 +60,8 @@ const ForgotPassword = () => {
       return;
     }
 
-    if (password.length < 6) {
-      setError("Password must be at least 6 characters.");
+    if (password.length < 8) {
+      setError("Password must be at least 8 characters.");
       return;
     }
 
@@ -99,7 +99,7 @@ const ForgotPassword = () => {
           </h2>
           <p className="text-gray-500">
             {step === 0 && "No worries! Enter your email and we'll send you an OTP."}
-            {step === 1 && `Enter the 6-digit code sent to ${email}`}
+            {step === 1 && `If your account exists, enter the 6-digit code sent to ${email}`}
             {step === 2 && "Almost there! Create a strong new password."}
             {step === 3 && "Your password has been updated safely."}
           </p>

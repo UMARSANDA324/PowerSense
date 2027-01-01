@@ -1,5 +1,18 @@
 import cacheService, { buildTenantKey } from "../services/cacheService.js";
 import mongoose from "mongoose";
+import crypto from "node:crypto";
+import { resolvePowerReadScope, resolveScopedFeeder } from "../services/powerReadScope.js";
+let reportIndexPromise;
+const ensureReportKeyIndex = () => reportIndexPromise ||= Report.collection.createIndex(
+  { user: 1, companyId: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: "string" } }, name: "report_idempotency_v1" }
+).catch(err => { reportIndexPromise = undefined; throw err; });
+const requestHash = values => crypto.createHash("sha256").update(JSON.stringify(values)).digest("hex");
+const safeReportResponse = report => {
+  const value = report?.toObject ? report.toObject() : { ...report };
+  delete value.idempotencyKey; delete value.requestHash;
+  return value;
+};
 import Report from "../models/Report.js";
 import Notification from "../models/Notification.js";
 import User from "../models/UserModel.js";
@@ -42,9 +55,12 @@ async function buildTenantQuery(req) {
 // @route   POST /api/reports
 // @access  Private
 export const createReport = async (req, res) => {
-    const { fullName, phone, area, feeder, issueType, description } = req.body;
+    const { fullName, phone, area, feeder, issueType, description } = req.body || {};
+    let duplicateFilter, fingerprint;
 
-    if (!fullName || !phone || !area || !feeder || !issueType || !description) {
+    if ([[fullName,160],[phone,40],[area,160],[feeder,160],[issueType,60],[description,2000]]
+          .some(([value,max])=>typeof value !== "string" || !value.trim() || value.length>max) ||
+        !["Power Outage","Low Voltage","Transformer Fault","Cable Issue","Other"].includes(issueType)) {
         trackAnalyticsEvent({
             eventName: "report_submission_failed",
             feature: "report",
@@ -72,16 +88,26 @@ export const createReport = async (req, res) => {
             });
             return res.status(400).json({ message: "Company context is required." });
         }
-        const report = await Report.create({
-            fullName,
-            phone,
-            area,
-            feeder,
-            issueType,
-            description,
-            user: req.user?._id || null,
-            companyId
-        });
+        const scope = await resolvePowerReadScope(req.user);
+        const selected = resolveScopedFeeder(scope, feeder);
+        if (!selected || String(selected.companyId) !== String(companyId)) return res.status(403).json({ message: "Feeder is outside your available area." });
+        const key = req.get("Idempotency-Key");
+        if ((req.auth?.mobile || key) && (typeof key !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(key))) {
+            return res.status(400).json({ message: "Valid Idempotency-Key header required." });
+        }
+        const fields = { fullName: fullName.trim(), phone: phone.trim(), area: area.trim(),
+            feeder: selected.name, issueType, description: description.trim(), user: req.user._id, companyId };
+        if (key) {
+            await ensureReportKeyIndex();
+            duplicateFilter = { user: req.user._id, companyId, idempotencyKey: key };
+            fingerprint = requestHash(fields);
+            const existing = await Report.findOne(duplicateFilter).select("+requestHash").lean();
+            if (existing) return existing.requestHash === fingerprint
+                ? res.status(200).json({ message: "Report already received.", report: safeReportResponse(existing) })
+                : res.status(409).json({ message: "Idempotency key already used for a different report." });
+            fields.idempotencyKey = key; fields.requestHash = fingerprint;
+        }
+        const report = await Report.create(fields);
 
         // --- AUTOMATED AI REPORT ANALYSIS ---
         try {
@@ -114,11 +140,11 @@ export const createReport = async (req, res) => {
         if (req.io) {
             const companyRoom = populatedReport.companyId ? `company_${populatedReport.companyId}` : null;
             if (companyRoom) {
-                req.io.to(companyRoom).to("role_platform-owner").emit("newReport", populatedReport);
-                req.io.to(companyRoom).to("role_platform-owner").emit("reportAnalyzed", populatedReport);
+                req.io.to(companyRoom).to("role_platform-owner").emit("newReport", { changed: true });
+                req.io.to(companyRoom).to("role_platform-owner").emit("reportAnalyzed", { changed: true });
             } else {
-                req.io.to("role_platform-owner").emit("newReport", populatedReport);
-                req.io.to("role_platform-owner").emit("reportAnalyzed", populatedReport);
+                req.io.to("role_platform-owner").emit("newReport", { changed: true });
+                req.io.to("role_platform-owner").emit("reportAnalyzed", { changed: true });
             }
         }
 
@@ -126,7 +152,7 @@ export const createReport = async (req, res) => {
         
         // 1. Resolve user's registered area and feeder using trusted server-side context where available
         const effectiveArea = req.user?.ward || req.user?.lga || area;
-        const effectiveFeeder = req.user?.feeder || feeder;
+        const effectiveFeeder = selected.name;
 
         // 2. Resolve feeder object and ID
         const isFeederObjectId = mongoose.Types.ObjectId.isValid(effectiveFeeder);
@@ -155,10 +181,9 @@ export const createReport = async (req, res) => {
             notificationPreference: { $ne: "off" }
         };
         
-        // Only filter by companyId if user is not platform owner
-        if (req.user?.role !== 'platform-owner') {
-            baseFilter.companyId = companyId;
-        }
+        // Every report targets only the report's tenant, regardless of actor.
+        baseFilter.companyId = companyId;
+        baseFilter.isActive = { $ne: false };
         
         const admins = await User.find(baseFilter).select("_id role notificationPreference email phone companyId");
 
@@ -166,7 +191,7 @@ export const createReport = async (req, res) => {
             const adminIds = admins.map(a => a._id);
             const severityLabel = (populatedReport.severity || "medium").toUpperCase();
             const title = `New User Report: ${populatedReport.issueType || "Incident"} 🚨`;
-            const message = `A new ${populatedReport.issueType} report has been submitted by ${populatedReport.fullName || "a user"} in ${effectiveArea}.\nFeeder: ${resolvedFeederName}\nSeverity: ${severityLabel}\nStatus: ${populatedReport.status}\nReport ID: ${populatedReport._id}`;
+            const message = `A new ${populatedReport.issueType} report has been submitted in ${effectiveArea}.\nFeeder: ${resolvedFeederName}\nSeverity: ${severityLabel}\nStatus: ${populatedReport.status}\nReport ID: ${populatedReport._id}`;
             
             await sendBulkNotifications({
                 userIds: adminIds,
@@ -184,9 +209,15 @@ export const createReport = async (req, res) => {
         const companyScope = populatedReport.companyId ? populatedReport.companyId.toString() : "*";
         cacheService.delByPattern(buildTenantKey(companyScope, "admin-stats", "*")).catch(() => {});
 
-        res.status(201).json({ message: "Report submitted successfully.", report: populatedReport });
+        res.status(201).json({ message: "Report submitted successfully.", report: safeReportResponse(populatedReport) });
     } catch (error) {
-        console.error("Error in createReport:", error);
+        if (duplicateFilter && error.code === 11000) {
+            const existing = await Report.findOne(duplicateFilter).select("+requestHash").lean();
+            if (existing) return existing.requestHash === fingerprint
+                ? res.status(200).json({ message: "Report already received.", report: safeReportResponse(existing) })
+                : res.status(409).json({ message: "Idempotency key already used for a different report." });
+        }
+        console.error("Error in createReport:", error.name);
         trackAnalyticsEvent({
             eventName: "report_submission_failed",
             feature: "report",
@@ -196,7 +227,7 @@ export const createReport = async (req, res) => {
             state: req.user?.state || null,
             metadata: { error: error.message }
         });
-        res.status(500).json({ message: error.message });
+        res.status(500).json({ message: "Unable to process report request." });
     }
 };
 
@@ -205,9 +236,16 @@ export const createReport = async (req, res) => {
 // @access  Private/Admin
 export const getAllReports = async (req, res) => {
     try {
-        const feederQuery = await getFeederQuery(req.user);
-        const tenantQuery = await buildTenantQuery(req);
-        const reports = await Report.find({ ...feederQuery, ...tenantQuery }).sort({ createdAt: -1 });
+        const role = req.user.role;
+        let filter;
+        if (role === "platform-owner") filter = {};
+        else if (!req.user.companyId) return res.json([]);
+        else if (["super-admin", "company-super-admin"].includes(role)) filter = { companyId: req.user.companyId };
+        else if (["admin", "regional-admin"].includes(role)) {
+            const scope = await resolvePowerReadScope(req.user);
+            filter = { companyId: req.user.companyId, feeder: { $in: scope.rows.map(row => row.name) } };
+        } else return res.status(403).json({ message: "Not authorized" });
+        const reports = await Report.find(filter).sort({ createdAt: -1, _id: -1 });
         res.json(reports);
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -219,7 +257,15 @@ export const getAllReports = async (req, res) => {
 // @access  Private
 export const getMyReports = async (req, res) => {
     try {
-        const reports = await Report.find({ user: req.user._id }).sort({ createdAt: -1 });
+        const filter = { user: req.user._id };
+        if (req.auth?.mobile) {
+            const page = Number(req.query.page ?? 1), limit = Number(req.query.limit ?? 20);
+            if (!Number.isSafeInteger(page) || page < 1 || page > 10000 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+                return res.status(400).json({ message: "Invalid pagination" });
+            const [reports, total] = await Promise.all([Report.find(filter).sort({ createdAt: -1, _id: -1 }).skip((page-1)*limit).limit(limit).lean(), Report.countDocuments(filter)]);
+            return res.json({ reports, pagination: { page, limit, total, pages: Math.ceil(total/limit) } });
+        }
+        const reports = await Report.find(filter).sort({ createdAt: -1 });
         res.json(reports);
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -255,10 +301,10 @@ export const updateReportStatus = async (req, res) => {
         if (req.io) {
             const companyRoom = report.companyId ? `company_${report.companyId}` : null;
             if (companyRoom) {
-                req.io.to(companyRoom).to("role_platform-owner").emit("reportUpdated", report);
+                req.io.to(companyRoom).to("role_platform-owner").emit("reportUpdated", { changed: true });
                 req.io.to(companyRoom).to("role_platform-owner").emit("adminStatsInvalidated", { companyId: report.companyId });
             } else {
-                req.io.to("role_platform-owner").emit("reportUpdated", report);
+                req.io.to("role_platform-owner").emit("reportUpdated", { changed: true });
                 req.io.to("role_platform-owner").emit("adminStatsInvalidated", { companyId: report.companyId });
             }
         }

@@ -11,13 +11,14 @@ import { requestNotificationPermission, onMessageListener } from "./services/fir
 import { queryClient } from "./queryClient";
 
 function App() {
-  const { user } = useAuth();
+  const { user, refreshUser } = useAuth();
   const [notifications, setNotifications] = useState([]);
 
   useEffect(() => {
     if (user) {
       socket.auth = { token: localStorage.getItem("token") };
-      if (!socket.connected) socket.connect();
+      if (socket.connected) socket.disconnect();
+      socket.connect();
       const assignedFeederNames = (user.assignedFeeders || [])
         .map((feederItem) => (typeof feederItem === "string" ? feederItem : feederItem?.name))
         .filter(Boolean);
@@ -75,18 +76,24 @@ function App() {
 
       socket.on("newNotification", handleNewNotification);
       socket.on("powerStatusUpdated", handlePowerStatusUpdated);
+      socket.on("powerStatusInvalidated", handlePowerStatusUpdated);
+      const handleCompanyLogoInvalidated = () => { refreshUser().catch(() => {}); };
+      socket.on("companyLogoInvalidated", handleCompanyLogoInvalidated);
       socket.on("predictions:updated", handlePredictionsUpdated);
 
       return () => {
         socket.off("newNotification", handleNewNotification);
         socket.off("powerStatusUpdated", handlePowerStatusUpdated);
+        socket.off("powerStatusInvalidated", handlePowerStatusUpdated);
+        socket.off("companyLogoInvalidated", handleCompanyLogoInvalidated);
+        socket.disconnect();
         socket.off("predictions:updated", handlePredictionsUpdated);
         if (unsubscribeFCM) unsubscribeFCM();
       };
     }
 
     if (socket.connected) socket.disconnect();
-  }, [user]);
+  }, [user?._id, user?.companyId, user?.role, user?.feeder, user?.state, JSON.stringify(user?.assignedFeeders || [])]);
 
   const removeNotification = (id) => {
     setNotifications((prev) => prev.filter((n) => n.id !== id));

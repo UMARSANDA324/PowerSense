@@ -1,7 +1,6 @@
 import User from "../models/UserModel.js";
 import generateToken from "../utils/generateToken.js";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
 import sendEmail from "../utils/sendEmail.js";
 import crypto from "crypto";
 import Ward from "../models/Location/Ward.js";
@@ -22,6 +21,13 @@ import { applyReferralAttribution } from "../services/referralService.js";
 import { generateReferralCodeForUser } from "../utils/referralCodeGenerator.js";
 
 
+import { revokeUserMobileSessions } from "../services/mobileSessions.js";
+const cleanEmail = value => typeof value === "string" ? value.trim().toLowerCase() : "";
+const validEmail = value => value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+const validNewPassword = value => typeof value === "string" && value.length >= 8 && Buffer.byteLength(value) <= 72;
+const safePattern = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const legacyTokenFor = (req, user) => req.auth?.mobile ? undefined : generateToken(user._id, user.authVersion || 0);
+
 // @desc    Register a new user
 // @route   POST /api/auth/register
 // @access  Public
@@ -31,23 +37,24 @@ export const registerUser = async (req, res) => {
   }
   let { fullName, email, password, phone, role, country, state, lga, ward, feeder, referralCode } = req.body;
 
-  if (!fullName || !email || !password) {
+  if (typeof fullName !== "string" || !fullName.trim() || fullName.trim().length > 160 || !cleanEmail(email) || !password) {
     return res.status(400).json({ message: "Please provide all required fields: fullName, email, password" });
   }
 
   // Validate email format
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  if (!emailRegex.test(email)) {
+  email = cleanEmail(email);
+  if (!validEmail(email)) {
     return res.status(400).json({ message: "Please provide a valid email address" });
   }
 
   // Validate password strength
-  if (password.length < 6) {
-    return res.status(400).json({ message: "Password must be at least 6 characters long" });
+  if (!validNewPassword(password)) {
+    return res.status(400).json({ message: "Password must be at least 8 characters and at most 72 UTF-8 bytes" });
   }
 
-  // Normalize email
-  email = email.toLowerCase().trim();
+  if ([country,state,lga,ward,feeder].some(v => v != null && (typeof v !== "string" || v.length > 160))) {
+    return res.status(400).json({ message: "Invalid location selector" });
+  }
 
   // Validate dependent location hierarchy (Country -> State -> LGA)
   if (lga && !state) {
@@ -61,7 +68,7 @@ export const registerUser = async (req, res) => {
     try {
       const countryRecord = await Country.findOne({
         $or: [
-          { name: { $regex: new RegExp(`^${country.trim()}$`, "i") } },
+          { name: { $regex: new RegExp(`^${safePattern(country.trim())}$`, "i") } },
           ...(mongoose.Types.ObjectId.isValid(country) ? [{ _id: country }] : [])
         ],
         isActive: { $ne: false },
@@ -75,7 +82,7 @@ export const registerUser = async (req, res) => {
       if (state) {
         const stateRecord = await State.findOne({
           $or: [
-            { name: { $regex: new RegExp(`^${state.trim()}$`, "i") } },
+            { name: { $regex: new RegExp(`^${safePattern(state.trim())}$`, "i") } },
             ...(mongoose.Types.ObjectId.isValid(state) ? [{ _id: state }] : [])
           ],
           country: countryRecord._id,
@@ -90,7 +97,7 @@ export const registerUser = async (req, res) => {
         if (lga) {
           const lgaRecord = await LGA.findOne({
             $or: [
-              { name: { $regex: new RegExp(`^${lga.trim()}$`, "i") } },
+              { name: { $regex: new RegExp(`^${safePattern(lga.trim())}$`, "i") } },
               ...(mongoose.Types.ObjectId.isValid(lga) ? [{ _id: lga }] : [])
             ],
             state: stateRecord._id,
@@ -112,7 +119,6 @@ export const registerUser = async (req, res) => {
     const userExists = await User.findOne({ email });
 
     if (userExists) {
-      console.warn(`[Register] Registration attempt for existing email: ${email}`);
       return res.status(400).json({ message: "User with this email already exists" });
     }
 
@@ -120,7 +126,6 @@ export const registerUser = async (req, res) => {
     const defaultCompany = await getDefaultCompany();
     const companyId = defaultCompany ? defaultCompany._id : null;
 
-    console.log(`[Register] Creating new user: ${email}`);
 
     const user = await User.create({
       fullName,
@@ -137,7 +142,6 @@ export const registerUser = async (req, res) => {
     });
 
     if (user) {
-      console.log(`[Register] ✅ Success: Created user ${user.email} (ID: ${user._id})`);
 
       // Apply referral attribution if a code was provided
       if (referralCode) {
@@ -190,10 +194,9 @@ export const registerUser = async (req, res) => {
           notificationPreference: user.notificationPreference,
           referralCode: newReferralCode
         },
-        token: generateToken(user._id),
+        token: generateToken(user._id, user.authVersion || 0),
       });
     } else {
-      console.error(`[Register] ❌ Failed to create user: ${email}`);
       res.status(400).json({ message: "Failed to create user. Please try again." });
     }
   } catch (error) {
@@ -311,7 +314,14 @@ export const getUserProfile = async (req, res) => {
 export const updateUserProfile = async (req, res) => {
   try {
     const userId = req.user._id;
-    const body = req.body;
+    const body = req.body || {};
+    if (req.auth?.mobile && body.fcmToken) return res.status(400).json({ message: "Use the mobile push-device endpoint" });
+    if (req.auth?.mobile && (body.password || (body.email && cleanEmail(body.email) !== req.user.email))) {
+      return res.status(400).json({ message: "Use account security or password reset to change credentials" });
+    }
+    if (body.fcmToken && (typeof body.fcmToken !== "string" || body.fcmToken.length > 4096 || /\s/.test(body.fcmToken))) {
+      return res.status(400).json({ message: "Invalid device token" });
+    }
 
     // --- FCM TOKEN-ONLY PATH ---
     // When only fcmToken (and optional deviceType) are sent, use a single atomic update.
@@ -393,7 +403,7 @@ export const updateUserProfile = async (req, res) => {
         businessModeEnabled: populatedUser.businessModeEnabled || false,
         businessType: populatedUser.businessType || "other",
         businessRiskScore: populatedUser.businessRiskScore || 0,
-        token: generateToken(populatedUser._id),
+        token: legacyTokenFor(req, populatedUser),
         displayName: normalizedRole === "platform-owner" ? "Platform Owner" : populatedUser.fullName,
         platformMetadata: platformMetadata || undefined,
         navigationTarget
@@ -407,8 +417,17 @@ export const updateUserProfile = async (req, res) => {
       return res.status(404).json({ message: "User not found" });
     }
 
+    const newEmail = body.email ? cleanEmail(body.email) : user.email;
+    const isEmailChange = newEmail !== user.email;
+    if ((body.password || isEmailChange) && (typeof body.currentPassword !== "string" || !await user.matchPassword(body.currentPassword))) {
+      return res.status(403).json({ message: "Current password is required to update account credentials" });
+    }
+    if (!validEmail(newEmail) || (body.password && !validNewPassword(body.password))) {
+      return res.status(400).json({ message: "Invalid email or new password policy" });
+    }
     user.fullName = body.fullName || user.fullName;
-    user.email = body.email || user.email;
+    user.email = newEmail;
+    if (isEmailChange && !body.password) user.authVersion = Number(user.authVersion || 0) + 1;
 
     if (body.phone !== undefined) user.phone = body.phone;
 
@@ -549,6 +568,7 @@ export const updateUserProfile = async (req, res) => {
     }
 
     const updatedUser = await user.save();
+    if (body.password || isEmailChange) await revokeUserMobileSessions(user._id);
 
     // Populate assignedFeeders for the response
     const populatedUser = await User.findById(updatedUser._id).select("-password").populate("assignedFeeders", "name _id");
@@ -610,7 +630,7 @@ export const updateUserProfile = async (req, res) => {
       businessModeEnabled: populatedUser.businessModeEnabled || false,
       businessType: populatedUser.businessType || "other",
       businessRiskScore: populatedUser.businessRiskScore || 0,
-      token: generateToken(populatedUser._id),
+      token: legacyTokenFor(req, populatedUser),
       displayName: normalizedRole === "platform-owner" ? "Platform Owner" : populatedUser.fullName,
       platformMetadata: platformMetadata || undefined,
       navigationTarget
@@ -630,13 +650,13 @@ export const loginUser = async (req, res) => {
   }
   let { email, password } = req.body;
 
-  if (!email || !password) {
+  if (!cleanEmail(email) || typeof password !== "string" || !password || Buffer.byteLength(password) > 72) {
     return res.status(400).json({ message: "Please provide email and password" });
   }
 
   // Validate email format
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  if (!emailRegex.test(email)) {
+  email = cleanEmail(email);
+  if (!validEmail(email)) {
     return res.status(400).json({ message: "Please provide a valid email address" });
   }
 
@@ -644,19 +664,6 @@ export const loginUser = async (req, res) => {
   email = email.toLowerCase().trim();
 
   try {
-    const dbName = mongoose.connection.db?.databaseName || 'UNKNOWN';
-    console.log(`[Login] Login attempt for: ${email}`);
-    console.log(`[Login DB Debug] Target DB: ${dbName}`);
-
-    try {
-      if (mongoose.connection.db) {
-        const totalUsers = await mongoose.connection.db.collection("users").countDocuments();
-        console.log(`[Login DB Debug] Documents in 'users' collection: ${totalUsers}`);
-      }
-    } catch (e) {
-      console.log(`[Login DB Debug] Error counting users: ${e.message}`);
-    }
-
     // Explicitly select password to ensure it's available for matchPassword
     const user = await User.findOne({ email }).select("+password").populate("assignedFeeders", "name _id");
 
@@ -664,7 +671,7 @@ export const loginUser = async (req, res) => {
       return res.status(401).json({
         success: false,
         message: "Invalid email or password",
-        code: "USER_NOT_FOUND"
+        code: "INVALID_CREDENTIALS"
       });
     }
 
@@ -698,11 +705,11 @@ export const loginUser = async (req, res) => {
       return res.status(401).json({
         success: false,
         message: "Invalid email or password",
-        code: "INVALID_PASSWORD"
+        code: "INVALID_CREDENTIALS"
       });
     }
 
-    console.log(`[Login] ✅ Success: ${email} (${user.role})`);
+
 
     // Update last login timestamp (optional)
     user.lastLogin = new Date();
@@ -810,7 +817,7 @@ export const loginUser = async (req, res) => {
         platformMetadata: platformMetadata || undefined,
         navigationTarget
       },
-      token: generateToken(user._id),
+      token: generateToken(user._id, user.authVersion || 0),
       // Task 2 specific top-level fields
       role: normalizedRole,
       displayName: normalizedRole === "platform-owner" ? "Platform Owner" : (roleInfo.name || "Verified User"),
@@ -819,7 +826,7 @@ export const loginUser = async (req, res) => {
       navigationTarget
     });
   } catch (error) {
-    console.error(`[Login] Error for ${email}:`, error);
+    console.error("Login failed:", error.name);
     res.status(500).json({
       success: false,
       message: "Server error during login. Please try again.",
@@ -828,171 +835,75 @@ export const loginUser = async (req, res) => {
   }
 };
 
-// @desc    Forgot password
-// @route   POST /api/auth/forgot-password
-// @access  Public
+// Password reset: generic response regardless of account existence; persistent
+// per-account cooldown and attempt count; OTP hash is atomically consumed.
+const OTP_LIMIT = 6;
+const RESET_RESPONSE = { success: true, message: "If the account exists, a password reset code will be sent." };
+const otpInput = (email, otp) => validEmail(email) && typeof otp === "string" && /^\d{6}$/.test(otp);
 export const forgotPassword = async (req, res) => {
-  let { email } = req.body;
-  const userAgent = req.headers["user-agent"] || "unknown";
-  
-  if (!email) {
-    return res.status(400).json({ message: "Please provide an email address." });
-  }
-
-  // Normalize email to prevent mobile keyboard trailing space issues
-  email = email.toLowerCase().trim();
-  
-  console.log(`[ForgotPassword] Request for: ${email} | Device: ${userAgent}`);
-
+  const email = cleanEmail(req.body?.email);
+  if (!validEmail(email)) return res.status(400).json({ message: "Please provide a valid email address." });
   try {
-    const user = await User.findOne({ email });
-
-    if (!user) {
-      console.warn(`[ForgotPassword] 404: Email ${email} not found.`);
-      return res.status(404).json({ message: "This email is not registered in the system." });
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const hash = await bcrypt.hash(otp, 10);
+    const now = new Date();
+    const user = await User.findOneAndUpdate({ email, isActive: { $ne: false }, $or: [
+      { otpRequestedAt: { $exists: false } }, { otpRequestedAt: null },
+      { otpRequestedAt: { $lte: new Date(now.getTime() - 60000) } }
+    ] }, { $set: { otpCode: hash, otpExpire: new Date(now.getTime() + 600000), otpAttempts: 0, otpRequestedAt: now } }, { new: true });
+    if (user) {
+      try {
+        let timeout;
+        try {
+          await Promise.race([sendEmail({ email: user.email, subject: "Nikola Password Reset OTP",
+            html: `<p>Your Nikola password reset code is <strong>${otp}</strong>. It expires in ten minutes. If you did not request it, ignore this message.</p>` }),
+            new Promise((_,reject) => { timeout = setTimeout(()=>reject(new Error("Reset email timeout")),15000); })]);
+        } finally { clearTimeout(timeout); }
+      } catch (err) {
+        console.warn("Password reset email unavailable:", err.name);
+      }
     }
-
-    // Generate 6-digit OTP
-    const otp = crypto.randomInt(100000, 999999).toString();
-
-    // Hash OTP before saving
-    const salt = await bcrypt.genSalt(10);
-    const hashedOtp = await bcrypt.hash(otp, salt);
-
-    // Set OTP and expiry (10 minutes)
-    user.otpCode = hashedOtp;
-    user.otpExpire = Date.now() + 10 * 60 * 1000;
-
-    console.log("Saving user with OTP...");
-    await user.save({ validateBeforeSave: false });
-
-    const message = `
-      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 10px;">
-        <h2 style="color: #2563eb; text-align: center;">Password Reset OTP</h2>
-        <p>Hello <strong>${user.fullName}</strong>,</p>
-        <p>You requested a password reset for your Nikola account. Your One-Time Password (OTP) is:</p>
-        <div style="text-align: center; margin: 30px 0;">
-          <span style="display: inline-block; background-color: #f3f4f6; color: #2563eb; padding: 15px 30px; font-size: 24px; font-weight: bold; border-radius: 5px; letter-spacing: 5px; border: 1px dashed #2563eb;">${otp}</span>
-        </div>
-        <p>This OTP will expire in <strong>10 minutes</strong>. Do not share this code with anyone.</p>
-        <p>If you did not request this, please ignore this email.</p>
-        <hr style="border: none; border-top: 1px solid #eeeeee; margin: 20px 0;">
-        <p style="font-size: 12px; color: #666666; text-align: center;">Nikola &copy; 2024</p>
-      </div>
-    `;
-
-    const sendEmailWithTimeout = (options) => {
-      return Promise.race([
-        sendEmail(options),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("Email sending timed out")), 15000)
-        )
-      ]);
-    };
-
-    try {
-      console.log(`[ForgotPassword] Attempting to send OTP email to ${user.email}...`);
-      await sendEmailWithTimeout({
-        email: user.email,
-        subject: "Nikola Password Reset OTP",
-        html: message,
-      });
-      console.log(`[ForgotPassword] ✅ Email sent successfully to ${user.email}`);
-
-      return res.status(200).json({
-        success: true,
-        message: "OTP sent to your email.",
-      });
-    } catch (emailError) {
-      console.error(`[ForgotPassword] ❌ Email processing error for ${user.email}:`, emailError.message);
-      console.error(`[ForgotPassword] Full Error Stack:`, emailError);
-      
-      return res.status(500).json({
-        message: "We couldn't send the email right now. Please try again later.",
-        debug: process.env.NODE_ENV === "development" ? emailError.message : undefined
-      });
-    }
-  } catch (error) {
-    console.error("Forgot password error:", error);
-    return res.status(500).json({ message: "An error occurred. Please try again later." });
+    return res.json(RESET_RESPONSE);
+  } catch (err) {
+    console.error("Password reset request failed:", err.name);
+    return res.status(500).json({ message: "Unable to process request" });
   }
 };
-
-// @desc    Verify OTP
-// @route   POST /api/auth/verify-otp
-// @access  Public
+async function consumeAttempt(email, otp) {
+  const user = await User.findOneAndUpdate({ email, isActive: { $ne: false },
+    otpExpire: { $gt: new Date() }, otpCode: { $exists: true, $ne: null },
+    $or: [{ otpAttempts: { $lt: OTP_LIMIT } }, { otpAttempts: { $exists: false } }]
+  }, { $inc: { otpAttempts: 1 } }, { new: true });
+  if (!user?.otpCode || !await bcrypt.compare(otp, user.otpCode).catch(() => false)) return null;
+  return user;
+}
+const invalidOtp = res => res.status(400).json({ message: "Invalid or expired reset code. Request a new code." });
 export const verifyOTP = async (req, res) => {
-  const { email, otp } = req.body;
-
-  if (!email || !otp) {
-    return res.status(400).json({ message: "Please provide email and OTP" });
-  }
-
+  const email = cleanEmail(req.body?.email), otp = req.body?.otp;
+  if (!otpInput(email, otp)) return invalidOtp(res);
   try {
-    const user = await User.findOne({
-      email,
-      otpExpire: { $gt: Date.now() },
-    });
-
-    if (!user || !user.otpCode) {
-      return res.status(400).json({ message: "Invalid or expired OTP. Please request a new password reset." });
-    }
-
-    const isMatch = await bcrypt.compare(otp, user.otpCode);
-
-    if (!isMatch) {
-      return res.status(400).json({ message: "Invalid or expired OTP. Please request a new password reset." });
-    }
-
-    res.status(200).json({
-      success: true,
-      message: "OTP verified correctly.",
-    });
-  } catch (error) {
-    console.error("Verify OTP error:", error);
-    res.status(500).json({ message: "An error occurred during verification." });
+    const user = await consumeAttempt(email, otp);
+    return user ? res.json({ success: true, message: "OTP verified correctly." }) : invalidOtp(res);
+  } catch (err) {
+    return res.status(500).json({ message: "Unable to verify reset code" });
   }
 };
-
-// @desc    Reset password
-// @route   PUT /api/auth/reset-password/:resetToken
-// @access  Public
 export const resetPassword = async (req, res) => {
-  const { email, otp, password } = req.body;
-
-  if (!email || !otp || !password) {
-    return res.status(400).json({ message: "Please provide all required fields: email, otp, password" });
-  }
-
+  const email = cleanEmail(req.body?.email), { otp, password } = req.body || {};
+  if (!otpInput(email, otp)) return invalidOtp(res);
+  if (!validNewPassword(password)) return res.status(400).json({ message: "Password must be at least 8 characters and at most 72 UTF-8 bytes" });
   try {
-    const user = await User.findOne({
-      email,
-      otpExpire: { $gt: Date.now() },
-    });
-
-    if (!user || !user.otpCode) {
-      return res.status(400).json({ message: "Invalid or expired OTP. Please request a new password reset." });
-    }
-
-    const isMatch = await bcrypt.compare(otp, user.otpCode);
-
-    if (!isMatch) {
-      return res.status(400).json({ message: "Invalid or expired OTP. Please request a new password reset." });
-    }
-
-    // Update password (hashing handled by pre-save hook)
-    user.password = password;
-    user.otpCode = undefined;
-    user.otpExpire = undefined;
-
-    await user.save();
-
-    res.status(200).json({
-      success: true,
-      message: "Password reset successful. You can now log in.",
-    });
-  } catch (error) {
-    console.error("Reset password error:", error);
-    res.status(500).json({ message: "An error occurred while resetting your password." });
+    const user = await consumeAttempt(email, otp);
+    if (!user) return invalidOtp(res);
+    const passwordHash = await bcrypt.hash(password, 10);
+    const result = await User.updateOne({ _id: user._id, otpCode: user.otpCode, otpExpire: { $gt: new Date() } },
+      { $set: { password: passwordHash }, $unset: { otpCode: 1, otpExpire: 1, otpAttempts: 1 },
+        $inc: { authVersion: 1 } });
+    if (result.modifiedCount !== 1) return invalidOtp(res);
+    await revokeUserMobileSessions(user._id);
+    return res.json({ success: true, message: "Password reset successful. You can now log in." });
+  } catch (err) {
+    console.error("Password reset failed:", err.name);
+    return res.status(500).json({ message: "Unable to reset password" });
   }
 };

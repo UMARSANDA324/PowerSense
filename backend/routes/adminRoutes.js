@@ -320,6 +320,9 @@ router.post("/power-status", authorizeEnhanced("super-admin", "admin", "company-
                     targetRooms.forEach((room) => {
                         req.io.to(room).emit("powerStatusUpdated", powerStatusPayload);
                     });
+                    // Consumers receive a scope-neutral hint. They must re-fetch their authorized REST status.
+                    req.io.to(`consumer_company_${resolvedCompanyId.toString()}`).emit("powerStatusInvalidated", { changed: true });
+                    req.io.to(`operator_company_${resolvedCompanyId.toString()}`).emit("powerStatusInvalidated", { changed: true });
                 }
             } catch (socketError) {
                 console.warn(`[Admin] Socket broadcast non-critical warning for feeder ${feeder.name}:`, socketError.message);

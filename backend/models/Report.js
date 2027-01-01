@@ -7,6 +7,8 @@ const reportSchema = new mongoose.Schema({
         ref: "User",
         required: false // can be anonymous for now
     },
+    idempotencyKey: { type: String, select: false },
+    requestHash: { type: String, select: false },
     fullName: {
         type: String,
         required: true
@@ -60,6 +62,7 @@ const reportSchema = new mongoose.Schema({
 
 reportSchema.plugin(tenantScopedSchema);
 
+reportSchema.index({ user: 1, companyId: 1, idempotencyKey: 1 }, { unique: true, partialFilterExpression: { idempotencyKey: { $type: "string" } }, name: "report_idempotency_v1" });
 reportSchema.index({ state: 1 });
 reportSchema.index({ lga: 1 });
 reportSchema.index({ ward: 1 });

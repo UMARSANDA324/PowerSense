@@ -365,8 +365,8 @@ const Register = () => {
             setError("Passwords do not match.");
             return;
         }
-        if (formData.password.length < 6) {
-            setError("Password must be at least 6 characters.");
+        if (formData.password.length < 8) {
+            setError("Password must be at least 8 characters.");
             return;
         }
 
@@ -694,7 +694,7 @@ const Register = () => {
                                 type={showPassword ? "text" : "password"}
                                 name="password"
                                 required
-                                placeholder="Min. 6 characters"
+                                placeholder="Min. 8 characters"
                                 className="w-full pl-10 pr-10 py-3 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all"
                                 value={formData.password}
                                 onChange={handleChange}

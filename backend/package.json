@@ -19,7 +19,9 @@
     "prepare-release": "node scripts/prepare-release.js",
     "migrate:tenant": "node scripts/migrateToTenant.js",
     "test:cache": "node test/redisCaching.test.js",
-    "test:chat": "node --test test/chatAssistantTruth.test.js"
+    "test:chat": "node --test test/chatAssistantTruth.test.js",
+    "test:mobile": "node --test test/mobileHardening.integration.test.js",
+    "test:mobile-regression": "node --test test/chatAssistantTruth.test.js test/powerHistory.test.js test/redisCaching.test.js test/navigationNotificationsReportsMessages.test.js test/companyCoverageAccess.test.js test/platformSecurity.test.js test/userDashboard.test.js test/logoAdminNotificationsReferral.test.js"
   },
   "keywords": [],
   "author": "",

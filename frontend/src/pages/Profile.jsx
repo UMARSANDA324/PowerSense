@@ -38,6 +38,7 @@ const Profile = () => {
         lga: user?.lga || "",
         ward: user?.ward || "",
         password: "",
+        currentPassword: "",
         notificationPreference: user?.notificationPreference || "push",
         businessModeEnabled: user?.businessModeEnabled || false,
         businessType: user?.businessType || "retail"
@@ -312,9 +313,8 @@ const Profile = () => {
                 businessModeEnabled: formData.businessModeEnabled,
                 businessType: formData.businessType,
             };
-            if (!dataToUpdate.password) {
-                delete dataToUpdate.password;
-            }
+            if (!dataToUpdate.password) delete dataToUpdate.password;
+            if (!dataToUpdate.password && formData.email === user?.email) delete dataToUpdate.currentPassword;
 
             // Ensure phone saved in normalized local format (0xxxxxxxxxx)
             if (dataToUpdate.phone) dataToUpdate.phone = normalizedPhone;
@@ -327,7 +327,7 @@ const Profile = () => {
             setTimeout(() => {
                 setIsEditing(false);
                 setMessage({ text: "", type: "" });
-                setFormData({ ...formData, password: "" }); // Reset password field
+                setFormData({ ...formData, password: "", currentPassword: "" }); // Reset password field
             }, 2000);
         } catch (error) {
             setMessage({
@@ -565,6 +565,7 @@ const Profile = () => {
                     </div>
                 </div>
 
+                {user?.role === "user" && <button onClick={() => navigate("/delete-account")} className="w-full text-red-700 bg-white border border-red-200 rounded-xl p-3 font-semibold">Request account deletion</button>}
                 {/* ── SECTION 4: Logout ── */}
                 <button
                     onClick={handleLogout}
@@ -655,6 +656,14 @@ const Profile = () => {
                                     )}
                                 </div>
 
+                                {(formData.password || formData.email !== user?.email) && (
+                                  <div>
+                                    <label className="block text-xs font-bold text-gray-600 mb-1 ml-1">Current Password (required to change login credentials)</label>
+                                    <input type="password" name="currentPassword" autoComplete="current-password"
+                                      value={formData.currentPassword} onChange={handleChange} required
+                                      className="w-full p-4 bg-gray-50 border border-gray-100 rounded-2xl" />
+                                  </div>
+                                )}
                                 <div>
                                     <label className="block text-xs font-bold text-gray-600 mb-1 ml-1">New Password (optional)</label>
                                     <input

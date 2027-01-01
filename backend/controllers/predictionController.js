@@ -20,7 +20,7 @@ export const runPredictions = asyncHandler(async (req, res) => {
 
   // Emit via socket if available
   if (req.io) {
-    req.io.emit("predictions:updated", results);
+    req.io.emit("predictions:updated", { changed: true });
   }
 
   res.status(201).json({ success: true, results });
