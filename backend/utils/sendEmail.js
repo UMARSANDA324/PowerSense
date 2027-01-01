@@ -1,15 +1,16 @@
 import nodemailer from "nodemailer";
+import { sendResendEmail } from "./emailHttpsProvider.js";
 
 /**
  * Utility to send emails using nodemailer
- * All emails are automatically branded with the official Litha template
+ * All emails are automatically branded with the official Nikola template
  */
 
 /**
- * Wraps email body content in the official Litha branded HTML template
+ * Wraps email body content in the official Nikola branded HTML template
  * with the L logo header and branded footer.
  */
-const wrapInLithaTemplate = (bodyHtml) => {
+const wrapInNikolaTemplate = (bodyHtml) => {
   return `
 <!DOCTYPE html>
 <html lang="en">
@@ -22,10 +23,10 @@ const wrapInLithaTemplate = (bodyHtml) => {
         <table align="center" border="0" cellpadding="0" cellspacing="0">
           <tr>
             <td style="background-color: #2563eb; width: 40px; height: 40px; border-radius: 10px; text-align: center; vertical-align: middle;">
-              <span style="color: #ffffff; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 22px; font-weight: 900; line-height: 40px;">L</span>
+              <span style="color: #ffffff; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 22px; font-weight: 900; line-height: 40px;">N</span>
             </td>
             <td style="padding-left: 12px; font-size: 20px; font-weight: 800; color: #1e293b; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; vertical-align: middle;">
-              Litha
+              Nikola
             </td>
           </tr>
         </table>
@@ -39,7 +40,7 @@ const wrapInLithaTemplate = (bodyHtml) => {
     <tr>
       <td style="padding: 24px 32px; background-color: #f8fafc; border-top: 1px solid #f1f5f9; text-align: center;">
         <p style="margin: 0; font-size: 12px; color: #94a3b8; font-weight: 500;">
-          Litha &copy; ${new Date().getFullYear()} &middot; Kano State Grid Intelligence
+          Nikola &copy; ${new Date().getFullYear()} &middot; Kano State Grid Intelligence
         </p>
       </td>
     </tr>
@@ -51,21 +52,13 @@ const wrapInLithaTemplate = (bodyHtml) => {
 };
 
 const sendEmail = async (options) => {
-  console.log(`Creating transporter for ${process.env.EMAIL_SERVICE}...`);
-  const transporter = nodemailer.createTransport({
-    host: "smtp.gmail.com",
-    port: 465,
-    secure: true,
-    auth: {
-      user: process.env.EMAIL_USER,
-      pass: process.env.EMAIL_PASS,
-    },
-  });
+  const provider = process.env.EMAIL_PROVIDER || "smtp";
+  if (!["smtp","resend"].includes(provider)) throw Error("Unsupported email provider");
 
-  // Force sender name to "Litha"
-  const rawFrom = process.env.EMAIL_FROM || process.env.EMAIL_USER || "noreply@litha.app";
+  // Force sender name to "Nikola"
+  const rawFrom = process.env.EMAIL_FROM || process.env.EMAIL_USER || "noreply@nikola.name.ng";
   const emailAddress = rawFrom.includes("<") ? rawFrom.match(/<(.+)>/)?.[1] || rawFrom : rawFrom;
-  const fromHeader = `"Litha" <${emailAddress}>`;
+  const fromHeader = `"Nikola" <${emailAddress}>`;
 
   // Build branded HTML from whatever content is provided
   let bodyHtml = options.html || "";
@@ -77,10 +70,10 @@ const sendEmail = async (options) => {
       .join("");
   }
 
-  // Wrap in the Litha template (skip if already wrapped)
-  const finalHtml = bodyHtml.includes("Litha &copy;")
+  // Wrap in the Nikola template (skip if already wrapped)
+  const finalHtml = bodyHtml.includes("Nikola &copy;")
     ? bodyHtml
-    : wrapInLithaTemplate(bodyHtml);
+    : wrapInNikolaTemplate(bodyHtml);
 
   const mailOptions = {
     from: fromHeader,
@@ -90,17 +83,25 @@ const sendEmail = async (options) => {
     html: finalHtml,
   };
 
-  console.log(`[Email] Attempting to send to ${options.email} via ${process.env.EMAIL_SERVICE}`);
-  try {
-    const info = await transporter.sendMail(mailOptions);
-    console.log(`[Email] ✅ Success: ${info.messageId}`);
-    return info;
-  } catch (error) {
-    console.error(`[Email] ❌ Failed to send to ${options.email}`);
-    console.error(`[Email] Error Code: ${error.code}`);
-    console.error(`[Email] Error Message: ${error.message}`);
-    throw error;
+  // HTTPS configuration is separate; never automatically fall back to SMTP or
+  // log recipient, content, credential, or provider response body.
+  if (provider === "resend") {
+    if (!process.env.EMAIL_FROM?.trim()) throw Error("Verified EMAIL_FROM required for HTTPS provider");
+    return sendResendEmail({from:fromHeader,to:options.email,subject:options.subject,html:finalHtml,text:options.message},{
+      apiKey:process.env.NIKOLA_RESEND_API_KEY,allowRecipient:process.env.EMAIL_ALLOWED_RECIPIENT,
+    });
   }
+  const transporter = nodemailer.createTransport({
+    host:"smtp.gmail.com",port:465,secure:true,
+    connectionTimeout:10000,greetingTimeout:10000,socketTimeout:12000,
+    auth:{user:process.env.EMAIL_USER,pass:process.env.EMAIL_PASS},
+  });
+  try {
+    return await transporter.sendMail(mailOptions);
+  } catch (error) {
+    console.error("[Email] SMTP delivery failed:",error.code || error.name);
+    throw Error("Email transport failed");
+  } finally { transporter.close(); }
 };
 
 export default sendEmail;

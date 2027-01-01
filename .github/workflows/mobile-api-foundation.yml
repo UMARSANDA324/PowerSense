@@ -52,6 +52,9 @@ jobs:
           docker exec nikola-deletion-qa mongosh --quiet --eval 'rs.initiate({_id:"nikolaqa",members:[{_id:0,host:"127.0.0.1:27017"}]})'
           for n in $(seq 1 30); do docker exec nikola-deletion-qa mongosh --quiet --eval 'if (!db.hello().isWritablePrimary) quit(1)' && break || sleep 2; done
           NIKOLA_DELETION_MONGO_URI='mongodb://127.0.0.1:27018/nikola_deletion_qa?directConnection=true' node test/accountDeletionTransaction.integration.test.js
+      - name: HTTPS email adapter contract (no external provider)
+        working-directory: backend
+        run: node --test test/emailHttpsProvider.test.js
       - name: Existing backend regression suites (provider and database-free)
         working-directory: backend
         env:
