@@ -18,12 +18,40 @@ test("robots points to the canonical XML sitemap", () => {
 });
 
 test("about metadata is unique and trailing slash uses the same canonical", () => {
-  assert.notEqual(getPublicPageSeo("/").title, getPublicPageSeo("/about-us").title);
+  const home = getPublicPageSeo("/");
+  const about = getPublicPageSeo("/about-us");
+  assert.notEqual(home.title, about.title);
+  assert.notEqual(home.description, about.description);
+  for (const page of [home, about]) {
+    assert.match(page.title, /Nikola/);
+    assert.match(page.title, /Nigeria/);
+    assert.match(page.description, /Nigeria/);
+  }
   assert.equal(getPublicPageSeo("/about-us/").canonical, "https://nikola.name.ng/about-us");
 });
 
-test("unrelated app, protected and unknown routes never receive homepage canonical", () => {
-  for (const path of ["/login", "/profile", "/platform-owner", "/history", "/r/code", "/nonexistent", "/constructor"]) {
+test("initial HTML title and description match homepage metadata without a shared canonical", () => {
+  const home = getPublicPageSeo("/");
+  const shell = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.ok(shell.includes(`<title>${home.title.replaceAll("&", "&amp;")}</title>`));
+  assert.ok(shell.includes(`<meta name="description" content="${home.description}"`));
+  assert.doesNotMatch(shell, /rel="canonical"/);
+});
+
+test("WebSite site-name metadata is only defined for the canonical home page", () => {
+  assert.deepEqual(getPublicPageSeo("/").website, {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    name: "Nikola",
+    url: "https://nikola.name.ng/",
+  });
+  assert.equal(getPublicPageSeo("/about-us").website, undefined);
+  const shell = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.doesNotMatch(shell, /application\/ld\+json/);
+});
+
+test("unrelated app, protected and unknown routes never receive homepage canonical or site-name metadata", () => {
+  for (const path of ["/login", "/profile", "/platform-owner", "/admin-dashboard", "/super-admin-dashboard", "/delete-account", "/history", "/r/code", "/nonexistent", "/constructor"]) {
     assert.equal(getPublicPageSeo(path), null);
   }
 });
