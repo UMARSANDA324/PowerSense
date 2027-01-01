@@ -4,6 +4,7 @@ import { registerUser, loginUser, forgotPassword, verifyOTP, resetPassword, getU
 import rateLimit from "express-rate-limit";
 import crypto from "node:crypto";
 import { registerMobile, loginMobile, refreshMobile, logoutMobile, registerMobilePush, unregisterMobilePush } from "../controllers/mobileAuthController.js";
+import { requestDeletion, deletionStatus } from "../controllers/accountDeletionController.js";
 import { protect } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
@@ -17,6 +18,9 @@ const accountKey = req => {
 };
 const loginLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, keyGenerator: accountKey, standardHeaders: true, legacyHeaders: false, message: { success: false, message: "Too many authentication attempts" } });
 const otpLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, keyGenerator: accountKey, standardHeaders: true, legacyHeaders: false, message: { success: false, message: "Too many requests" } });
+router.post("/account-deletion/request", loginLimit, requestDeletion);
+const deletionStatusLimit = rateLimit({windowMs:15*60*1000,limit:40,standardHeaders:true,legacyHeaders:false});
+router.post("/account-deletion/status", deletionStatusLimit, deletionStatus);
 router.post("/register", loginLimit, registerUser);
 router.post("/login", loginLimit, loginUser);
 router.post("/mobile/login", loginLimit, loginMobile);

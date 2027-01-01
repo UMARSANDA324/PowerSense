@@ -43,6 +43,15 @@ jobs:
           NIKOLA_TEST_MONGO_URI: mongodb://127.0.0.1:27017/nikola_mobile_qa
           NIKOLA_TEST_REDIS_URL: redis://127.0.0.1:6379/15
         run: npm run test:mobile
+      - name: Rehearse reviewed account deletion using disposable replica set
+        working-directory: backend
+        run: |
+          docker run --rm -d --name nikola-deletion-qa -p 127.0.0.1:27018:27017 mongo:7.0 mongod --replSet nikolaqa --bind_ip_all
+          trap 'docker stop nikola-deletion-qa >/dev/null 2>&1 || true' EXIT
+          for n in $(seq 1 30); do docker exec nikola-deletion-qa mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' && break || sleep 2; done
+          docker exec nikola-deletion-qa mongosh --quiet --eval 'rs.initiate({_id:"nikolaqa",members:[{_id:0,host:"127.0.0.1:27017"}]})'
+          for n in $(seq 1 30); do docker exec nikola-deletion-qa mongosh --quiet --eval 'if (!db.hello().isWritablePrimary) quit(1)' && break || sleep 2; done
+          NIKOLA_DELETION_MONGO_URI='mongodb://127.0.0.1:27018/nikola_deletion_qa?directConnection=true' node test/accountDeletionTransaction.integration.test.js
       - name: Existing backend regression suites (provider and database-free)
         working-directory: backend
         env:

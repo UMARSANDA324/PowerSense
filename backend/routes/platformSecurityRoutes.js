@@ -10,8 +10,14 @@ import {
   createSecurityAuditController
 } from '../controllers/platformSecurityController.js';
 
+import { listDeletionRequests, reviewDeletionRequest, completeDeletionRequest } from '../controllers/accountDeletionController.js';
+
 const router = express.Router();
 const platformOwnerOnly = authorize('platform-owner');
+
+router.get('/account-deletion', protect, platformOwnerOnly, listDeletionRequests);
+router.post('/account-deletion/:id/review', protect, platformOwnerOnly, reviewDeletionRequest);
+router.post('/account-deletion/:id/complete', protect, platformOwnerOnly, completeDeletionRequest);
 
 router.get('/dashboard', protect, platformOwnerOnly, getSecurityDashboardController);
 router.get('/sessions', protect, platformOwnerOnly, getSessionManagementController);

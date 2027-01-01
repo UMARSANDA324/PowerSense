@@ -565,6 +565,7 @@ const Profile = () => {
                     </div>
                 </div>
 
+                {user?.role === "user" && <button onClick={() => navigate("/delete-account")} className="w-full text-red-700 bg-white border border-red-200 rounded-xl p-3 font-semibold">Request account deletion</button>}
                 {/* ── SECTION 4: Logout ── */}
                 <button
                     onClick={handleLogout}

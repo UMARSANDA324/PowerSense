@@ -12,6 +12,8 @@ import { enforceMobileSurface } from "../middleware/mobileSurface.js";
 import { softProtect } from '../middleware/authMiddleware.js';
 import { tenantScopeStorage } from '../utils/tenantScope.js';
 import authRoutes from '../routes/authRoute.js';
+import platformSecurityRoutes from '../routes/platformSecurityRoutes.js';
+import AccountDeletionRequest from '../models/AccountDeletionRequest.js';
 import powerRoutes from '../routes/powerRoutes.js';
 import notificationRoutes from '../routes/notificationRoutes.js';
 import reportRoutes from '../routes/reportRoutes.js';
@@ -91,7 +93,7 @@ try{
  const app=express();app.use(express.json());app.use(softProtect);app.use(enforceMobileSurface); // mirror tenant plugin context without app boot/cron/provider
  app.use((req,res,next)=>tenantScopeStorage.run({authenticated:!!req.user,companyId:req.user?.companyId||null,isPlatformOwner:req.user?.role==='platform-owner'},next));
  app.use((req,res,next)=>{req.io=io;next()});
- app.use('/api/auth',authRoutes);app.use('/api/power',powerRoutes);app.use('/api/notifications',notificationRoutes);app.use('/api/reports',reportRoutes);
+ app.use('/api/auth',authRoutes);app.use('/api/platform-security',platformSecurityRoutes);app.use('/api/power',powerRoutes);app.use('/api/notifications',notificationRoutes);app.use('/api/reports',reportRoutes);
  server=createServer(app);io=new SocketServer(server);installRealtimeSession(io,{recheckMs:100});app.use((req,res,next)=>next());await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base='http://127.0.0.1:'+server.address().port;
  const t1=generateToken(u1),t2=generateToken(u2),ta=generateToken(ua),t3=generateToken(u3);
  let una=await request(base,'/api/power/status',null);check('unauthenticated power rejected',una.status===401,`HTTP ${una.status}`);
@@ -230,6 +232,42 @@ try{
  const wrongChange=await request(base,"/api/auth/profile",legacyNew.data.token,"PUT",{password:"AnotherSyntheticPass!"});
  check("legacy profile credential change requires current password",wrongChange.status===403);
 
+
+ // Deletion intake: exact consumer proof, durable duplicate-safe receipt,
+ // and platform-owner review. No user data is deleted by the intake.
+ const owner=oid();
+ await User.collection.insertOne({_id:owner, email:'qa-owner@example.invalid', fullName:'QA Owner',password:hash, role:'platform-owner',isActive:true,authVersion:0});
+ const ownerToken=generateToken(owner);
+ const deletionPath='/api/auth/account-deletion/request';
+ const deletionBody={email:fixtures[1].email,password:pass,confirm:true};
+ const badDeletion=await request(base,deletionPath,null,'POST',{...deletionBody,password:'incorrect'});
+ check('deletion requires consumer password proof',badDeletion.status===400);
+ const noConfirm=await request(base,deletionPath,null,'POST',{...deletionBody,confirm:false});
+ check('deletion requires explicit consent',noConfirm.status===400);
+ const operatorDeletion=await request(base,deletionPath,null,'POST',{email:fixtures[2].email,password:pass,confirm:true});
+ check('operator cannot enter consumer deletion queue',operatorDeletion.status===400);
+ const receipts=await Promise.all([1,2].map(()=>request(base,deletionPath,null,'POST',deletionBody)));
+ const reference=receipts[0].data.reference;
+ check('concurrent requests return one stable receipt',receipts.every(x=>x.status===202&&x.data.reference===reference)&&await AccountDeletionRequest.countDocuments({userId:u2})===1);
+ const deletionRow=await AccountDeletionRequest.findOne({userId:u2}).lean();
+ check('request persists no contact data or credential',deletionRow.status==='pending'&&!('password' in deletionRow)&&!('email' in deletionRow)&&!('phone' in deletionRow));
+ check('deletion receipt does not disclose identity',!('userId' in receipts[0].data)&&!('companyId' in receipts[0].data));
+ const ownerQueue='/api/platform-security/account-deletion';
+ const consumerQueue=await request(base,ownerQueue,t2);
+ const operatorQueue=await request(base,ownerQueue,ta);
+ check('queue denied to consumer and tenant operator',consumerQueue.status===403&&operatorQueue.status===403);
+ const queued=await request(base,ownerQueue,ownerToken);
+ check('platform owner can see the verified queue',queued.status===200&&queued.data.requests.some(r=>r.reference===reference));
+ const review=await request(base,ownerQueue+'/'+deletionRow._id+'/review',ownerToken,'POST',{});
+ check('owner can begin review without deleting identity',review.status===200&&review.data.status==='in_review'&&!!await User.findById(u2));
+ const status=await request(base,deletionPath,null,'POST',deletionBody);
+ check('consumer can recheck review status',status.status===202&&status.data.reference===reference&&status.data.status==='in_review');
+ check('repeat review conflict is safe',(await request(base,ownerQueue+'/'+deletionRow._id+'/review',ownerToken,'POST',{})).status===409);
+ const lookup=await request(base,'/api/auth/account-deletion/status',null,'POST',{reference});
+ check('opaque receipt permits status after app removal',lookup.status===200&&lookup.data.status==='in_review'&&!('userId' in lookup.data));
+ const premature=await request(base,ownerQueue+'/'+deletionRow._id+'/complete',ownerToken,'POST',{confirmExternalReview:true});
+ check('completion blocked when linked account exists',premature.status===409);
+ check('foreign consumer data untouched',!!await User.findById(u3));
 
  // Provider adapter uses supported API; batch/invalid response handled with fake transport.
  const batches=[]; const fakeMessaging={sendEachForMulticast:async input=>{batches.push(input.tokens.length);return {successCount:input.tokens.length-1,failureCount:1,responses:input.tokens.map((token,i)=>i?{success:true}:{success:false,error:{code:"messaging/registration-token-not-registered"}})}}};

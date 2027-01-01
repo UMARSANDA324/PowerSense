@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import AccountDeletionQueue from "./AccountDeletionQueue";
 import api from "../services/api";
 import {
   Shield, Activity, FileText, Users, Clock, Lock, Settings,
@@ -25,6 +26,7 @@ const SecurityCenter = () => {
     { id: "audit", label: "Audit Center", icon: FileText },
     { id: "sessions", label: "Session Management", icon: Users },
     { id: "login-history", label: "Login History", icon: History },
+    { id: "account-deletion", label: "Account Deletion", icon: UserX },
     { id: "account-security", label: "Account Security", icon: Lock },
     { id: "policies", label: "Security Policies", icon: Settings },
     { id: "risk", label: "Risk Monitoring", icon: AlertTriangle },
@@ -613,6 +615,7 @@ const SecurityCenter = () => {
       {activeSection === "audit" && <AuditCenter />}
       {activeSection === "sessions" && <SessionManagement />}
       {activeSection === "login-history" && <LoginHistory />}
+      {activeSection === "account-deletion" && <AccountDeletionQueue />}
       {activeSection === "account-security" && <AccountSecurity />}
       {activeSection === "policies" && <SecurityPolicies />}
       {activeSection === "risk" && <RiskMonitoring />}
