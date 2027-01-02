@@ -1,27 +1,18 @@
-import express from "express";
-import {
-  sendMessageController,
-  sendVoiceMessageController,
-  getVoiceAudioStreamController,
-  getConversationsController,
-  markAsReadController,
-  getUnreadCountController,
-  getCompanyContactsController
-} from "../controllers/companyMessageController.js";
-import { protect } from "../middleware/authMiddleware.js";
-
-const router = express.Router();
-
-// Audio stream endpoint handles authentication via Bearer header OR ?token= query parameter
-router.get("/voice/audio/:filename", getVoiceAudioStreamController);
-
+import express from 'express';
+import rateLimit from 'express-rate-limit';
+import {sendMessageController,sendVoiceMessageController,sendMediaMessageController,getVoiceAudioStreamController,getMessageMediaController,getConversationsController,getThreadController,markAsReadController,getUnreadCountController,getCompanyContactsController} from '../controllers/companyMessageController.js';
+import {protect} from '../middleware/authMiddleware.js';
+const router=express.Router();
 router.use(protect);
-
-router.post("/", sendMessageController);
-router.post("/voice", sendVoiceMessageController);
-router.get("/", getConversationsController);
-router.get("/unread-count", getUnreadCountController);
-router.get("/contacts", getCompanyContactsController);
-router.put("/:id/read", markAsReadController);
-
+const sendLimit=rateLimit({windowMs:5*60*1000,limit:50,keyGenerator:req=>String(req.user._id),standardHeaders:true,legacyHeaders:false,message:{success:false,message:'Too many messages. Try again later.'}});
+router.post('/',sendLimit,sendMessageController);
+router.post('/voice',sendLimit,sendVoiceMessageController);
+router.post('/media',sendLimit,sendMediaMessageController);
+router.get('/',getConversationsController);
+router.get('/unread-count',getUnreadCountController);
+router.get('/contacts',getCompanyContactsController);
+router.get('/voice/audio/:filename',getVoiceAudioStreamController);
+router.get('/:id/media',getMessageMediaController);
+router.get('/:id/thread',getThreadController);
+router.put('/:id/read',markAsReadController);
 export default router;

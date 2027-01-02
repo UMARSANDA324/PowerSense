@@ -1,3 +1,5 @@
+import CompanyMessagingModule from "./CompanyMessagingModule";
+import { useAuth } from "../context/AuthContext";
 import React, { useState, useEffect } from "react";
 import api from "../services/api";
 import {
@@ -9,6 +11,7 @@ import {
 import FeatureFlagManagementView from "./FeatureFlagManagementView";
 
 const PlatformOperations = () => {
+  const { user } = useAuth();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [activeSection, setActiveSection] = useState("dashboard");
@@ -243,33 +246,6 @@ const PlatformOperations = () => {
       </div>
     );
   };
-
-  const InternalMessaging = () => (
-    <div className="space-y-5">
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6">
-        <div className="flex items-center justify-between mb-6">
-          <div>
-            <p className="text-[10px] font-bold uppercase tracking-[0.3em] text-indigo-400">Internal Communication</p>
-            <h2 className="text-2xl font-black text-slate-100 mt-1">Private Messages</h2>
-            <p className="text-sm text-slate-500 mt-1">Secure internal messaging with company leadership</p>
-          </div>
-          <button className="flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-bold hover:bg-indigo-700 transition-colors">
-            <Plus size={16} />
-            New Message
-          </button>
-        </div>
-
-        <div className="bg-slate-800/60 border border-slate-700 rounded-xl p-5">
-          <h3 className="text-lg font-black text-slate-100 mb-4">Message History</h3>
-          <div className="text-center py-8">
-            <MessageSquare size={32} className="text-slate-600 mx-auto mb-3" />
-            <p className="text-sm text-slate-500">No messages sent yet</p>
-            <p className="text-xs text-slate-600 mt-1">Send a message to get started</p>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
 
   const MaintenanceCenter = () => (
     <div className="space-y-5">
@@ -641,7 +617,7 @@ const PlatformOperations = () => {
       {/* Content */}
       {activeSection === "dashboard" && <OperationsDashboard />}
       {activeSection === "broadcast" && <BroadcastCenter />}
-      {activeSection === "messaging" && <InternalMessaging />}
+      {activeSection === "messaging" && <CompanyMessagingModule currentUser={user} />}
       {activeSection === "maintenance" && <MaintenanceCenter />}
       {activeSection === "features" && <FeatureFlagManagementView />}
       {activeSection === "jobs" && <BackgroundJobs />}

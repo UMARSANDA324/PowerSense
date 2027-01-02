@@ -1,3 +1,5 @@
+import CompanyMessagingModule from "../components/CompanyMessagingModule";
+import { useAuth } from "../context/AuthContext";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import PlatformLayout from "../components/PlatformLayout";
 import GlobalAnalytics from "../components/GlobalAnalytics";
@@ -3150,6 +3152,7 @@ const PlatformDashboard = ({ onNavigateTab, onOpenCreateCompany, onOpenManageAdm
    MAIN PORTAL COMPONENT
 ───────────────────────────────────────────────────────────── */
 const PlatformOwnerPortal = () => {
+  const { user } = useAuth();
   const [activeTab, setActiveTab] = useState("dashboard");
   const [showCreateCompany, setShowCreateCompany] = useState(false);
   const [showManageAdmins, setShowManageAdmins] = useState(false);
@@ -3176,6 +3179,8 @@ const PlatformOwnerPortal = () => {
         return <CompanyManagement />;
       case "analytics":
         return <GlobalAnalytics />;
+      case "communication":
+        return <CompanyMessagingModule currentUser={user} />;
       case "operations":
         return <PlatformOperations />;
       case "security":

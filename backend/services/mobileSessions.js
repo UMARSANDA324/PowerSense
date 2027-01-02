@@ -37,13 +37,19 @@ export async function mobileUserAllowed(user) {
   const company = await Company.findById(user.companyId).select("status").lean();
   return Boolean(company && company.status === "active");
 }
-export async function createMobileSession(user, deviceId) {
-  if (!isDeviceId(deviceId) || !await mobileUserAllowed(user)) return null;
+export async function staffMobileAllowed(user) {
+  if (!user?.isActive || !["platform-owner","admin","regional-admin","super-admin","company-super-admin"].includes(user.role)) return false;
+  if(user.role==="platform-owner") return true;
+  return safeId(user.companyId) && (await Company.findById(user.companyId).select("status").lean())?.status==="active";
+}
+const sessionAllowed=(user,scope)=>scope==="communication"?staffMobileAllowed(user):mobileUserAllowed(user);
+export async function createMobileSession(user, deviceId, scope="consumer") {
+  if (!isDeviceId(deviceId) || !await sessionAllowed(user,scope)) return null;
   await prepareMobileAuthIndexes();
   const sessionId = crypto.randomBytes(16).toString("hex");
   const token = newRefresh(sessionId);
   const session = await MobileSession.findOneAndUpdate({ deviceId }, {
-    $set: { sessionId, userId: user._id, deviceId, authVersion: version(user), refreshHash: hashSecret(token),
+    $set: { sessionId, userId: user._id, deviceId, scope, authVersion: version(user), refreshHash: hashSecret(token),
       usedRefreshHashes: [], expiresAt: new Date(Date.now() + REFRESH_MS), revokedAt: null }
   }, { upsert: true, new: true, runValidators: true });
   // Old installed notification owner is no longer eligible following login, even without explicit logout.
@@ -64,7 +70,7 @@ export async function rotateMobileSession(refreshToken, deviceId) {
     return null;
   }
   const user = await User.findById(session.userId).select("-password");
-  if (!await mobileUserAllowed(user) || session.authVersion !== version(user)) {
+  if (!await sessionAllowed(user,session.scope) || session.authVersion !== version(user)) {
     await revokeMobileSession(sid, session.userId);
     return null;
   }
@@ -102,11 +108,11 @@ export async function authenticateAccessToken(token) {
   const user = await User.findById(claims.id).select("-password");
   if (!user || user.isActive === false || Number(claims.ver || 0) !== version(user)) return null;
   if (claims.aud === MOBILE_AUDIENCE) {
-    if (claims.typ !== "access" || typeof claims.sid !== "string" || !await mobileUserAllowed(user)) return null;
+    if (claims.typ !== "access" || typeof claims.sid !== "string") return null;
     const session = await MobileSession.findOne({ sessionId: claims.sid, userId: user._id,
       authVersion: version(user), revokedAt: null, expiresAt: { $gt: new Date() } }).lean();
-    if (!session) return null;
-    return { user, mobile: true, sessionId: session.sessionId, deviceId: session.deviceId, sessionExpiresAt: session.expiresAt, expiresAt: claims.exp * 1000 };
+    if (!session || !await sessionAllowed(user,session.scope)) return null;
+    return { user, mobile: true, mobileScope:session.scope||"consumer", sessionId: session.sessionId, deviceId: session.deviceId, sessionExpiresAt: session.expiresAt, expiresAt: claims.exp * 1000 };
   }
   return { user, mobile: false, expiresAt: claims.exp * 1000 };
 }

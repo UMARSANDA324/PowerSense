@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
-import { Bell, MapPin, Menu, X, Home, FileText, Activity, AlertTriangle, User, LogOut, AlertCircle, Shield, ShieldCheck, Clock, CheckCircle2, Gauge, BrainCircuit } from "lucide-react";
+import { MessageSquare, Bell, MapPin, Menu, X, Home, FileText, Activity, AlertTriangle, User, LogOut, AlertCircle, Shield, ShieldCheck, Clock, CheckCircle2, Gauge, BrainCircuit } from "lucide-react";
 import { logout, getCurrentUser } from "../services/authService";
 import { useAuth } from "../context/AuthContext";
 import { isSuperAdmin, isAdmin as checkAdmin } from "../constants/roles";
@@ -123,6 +123,7 @@ const Navbar = () => {
       { path: "/all-status", icon: <Activity size={20} />, label: "Electricity Status" },
       { path: "/report-issue", icon: <AlertCircle size={20} />, label: "Report a Fault" },
       { path: "/status", icon: <Clock size={20} />, label: "Power History" },
+      { path: "/provider-support", icon: <MessageSquare size={20} />, label: "Provider support" },
       { path: "/profile", icon: <User size={20} />, label: "My Profile" },
     ];
 

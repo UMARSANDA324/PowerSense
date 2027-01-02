@@ -579,6 +579,7 @@ const SuperAdminDashboard = () => {
                         { id: "admins", icon: <Shield size={20} />, label: "Admin Fleet" },
                         { id: "assignments", icon: <img src="/logo.png" alt="Logo" className="w-7 h-7 object-contain" />, label: "Feeder Assignments" },
                         { id: "messaging", icon: <Send size={20} />, label: "Global Messaging" },
+                        { id: "provider-support", icon: <MessageSquare size={20} />, label: "Provider support inbox" },
                         { id: "internal-messages", icon: <MessageSquare size={20} />, label: "Internal Messages", badge: msgUnreadCount },
                         { id: "infrastructure", icon: <Globe size={20} />, label: "Global Infra" },
                         { id: "audit", icon: <Activity size={20} />, label: "Audit Logs" }
@@ -2027,6 +2028,7 @@ const SuperAdminDashboard = () => {
                             </div>
                         )}
 
+                        {activeTab==="provider-support" && <CompanyMessagingModule currentUser={currentUser} support />}
                         {/* TAB: INTERNAL MESSAGES */}
                         {activeTab === "internal-messages" && (
                             <CompanyMessagingModule currentUser={currentUser} />

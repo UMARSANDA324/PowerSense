@@ -31,9 +31,15 @@ export function installRealtimeSession(io, { recheckMs = 30000 } = {}) {
     const auth = socket.data.auth;
     const user = auth.user;
     const snapshot = identity(user);
-    socket.join("user_" + id(user._id));
+    socket.join("comm_user_"+id(user._id));
+    if(["super-admin","company-super-admin"].includes(user.role)&&user.companyId)socket.join("support_company_"+id(user.companyId));
+    if(user.role!=="user"){
+      socket.join("comm_role_"+user.role);
+      if(user.companyId)socket.join("comm_company_"+id(user.companyId));
+    }
+    if(auth.mobileScope!=="communication")socket.join("user_" + id(user._id));
     if (auth.mobile) socket.join("mobile_session_" + auth.sessionId);
-    if (user.role === "user") {
+    if(auth.mobileScope==="communication") { /* dedicated communication rooms only */ } else if (user.role === "user") {
       if (user.companyId) socket.join("consumer_company_" + id(user.companyId));
     } else {
       socket.join("role_" + user.role);

@@ -1,3 +1,4 @@
+import CompanyMessage from "../models/CompanyMessage.js";
 import mongoose from "mongoose";
 import AccountDeletionRequest from "../models/AccountDeletionRequest.js";
 import User from "../models/UserModel.js";
@@ -19,7 +20,7 @@ export async function coreDeletionPlan(reference, expectedUserId, session) {
   const user = await User.findOne({ _id: req.userId }).session(session || null).lean();
   if (!user || user.role !== "user" || String(user.companyId || "") !== String(req.companyId || "")) throw new Error("Consumer account or tenant changed; manual review required");
   const id = user._id;
-  const operations = [[Report, {user:id}], [Notification,{user:id}], [MobileSession,{userId:id}], [DevicePushRegistration,{userId:id}], [AnalyticsEvent,{user:id}]];
+  const operations = [[CompanyMessage,{supportCustomer:id}], [Report, {user:id}], [Notification,{user:id}], [MobileSession,{userId:id}], [DevicePushRegistration,{userId:id}], [AnalyticsEvent,{user:id}]];
   const counts = {};
   for (const [model, filter] of operations) counts[model.modelName] = await model.countDocuments(filter).session(session || null);
   counts.referrals = await User.countDocuments({referredBy:id}).session(session || null);

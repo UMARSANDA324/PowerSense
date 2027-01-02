@@ -79,7 +79,7 @@ export async function loginMobile(req, res) {
     const digest = user?.password || "$2b$10$7QhCZtl3VgcmRx5EKzTHGOd8tjqCFFvcqmfWdTXZj8vFH9gmFjXxO";
     const matches = await bcrypt.compare(password, digest).catch(() => false);
     if (!user || !matches) return invalid(res);
-    const session = await createMobileSession(user, deviceId);
+    const session = await createMobileSession(user, deviceId, req.path.endsWith("/staff-login")?"communication":"consumer");
     if (!session) return invalid(res);
     return res.json({ success: true, user: await userDto(user), ...session });
   } catch (err) {
