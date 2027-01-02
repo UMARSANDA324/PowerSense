@@ -43,6 +43,14 @@ jobs:
           NIKOLA_TEST_MONGO_URI: mongodb://127.0.0.1:27017/nikola_mobile_qa
           NIKOLA_TEST_REDIS_URL: redis://127.0.0.1:6379/15
         run: npm run test:mobile
+      - name: Verify staff communication, media access and real-time isolation
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          NIKOLA_TEST_MONGO_URI: mongodb://127.0.0.1:27017/nikola_mobile_qa
+        run: |
+          node --test test/companyCommunication.unit.test.js
+          node test/companyCommunication.integration.test.js
       - name: Rehearse reviewed account deletion using disposable replica set
         working-directory: backend
         run: |

@@ -9,6 +9,7 @@ const companyMessageSchema = new mongoose.Schema(
       default: null,
       index: true
     },
+    supportCustomer: {type:mongoose.Schema.Types.ObjectId,ref:"User",index:true},
     sender: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
@@ -21,7 +22,7 @@ const companyMessageSchema = new mongoose.Schema(
     },
     recipientType: {
       type: String,
-      enum: ["all_admins", "all_super_admins", "direct"],
+      enum: ["all_admins", "all_super_admins", "direct", "support"],
       default: "direct"
     },
     subject: {
@@ -57,7 +58,7 @@ const companyMessageSchema = new mongoose.Schema(
     },
     messageType: {
       type: String,
-      enum: ["text", "voice"],
+      enum: ["text", "voice", "image", "video"],
       default: "text"
     },
     audioUrl: {
@@ -76,6 +77,12 @@ const companyMessageSchema = new mongoose.Schema(
       type: Number,
       default: null
     },
+    clientMessageId: { type: String, default: undefined },
+    payloadHash: { type: String, select: false },
+    mediaData: { type: Buffer, select: false },
+    mediaMimeType: String,
+    mediaName: String,
+    mediaUrl: String,
     attachments: [
       {
         name: String,
@@ -89,5 +96,8 @@ const companyMessageSchema = new mongoose.Schema(
 
 companyMessageSchema.index({ companyId: 1, createdAt: -1 });
 companyMessageSchema.index({ companyId: 1, recipient: 1, isRead: 1 });
+
+companyMessageSchema.index({ sender: 1, clientMessageId: 1 }, { unique: true, partialFilterExpression: { clientMessageId: { $type: "string" } } });
+companyMessageSchema.index({ parentId: 1, createdAt: -1 });
 
 export default mongoose.model("CompanyMessage", companyMessageSchema);

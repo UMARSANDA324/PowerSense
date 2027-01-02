@@ -17,8 +17,16 @@ const rules = [
   ["POST", /^\/api\/ai\/assistant\/?$/]
 ];
 export const mobileSurfaceAllows = (method, path) => rules.some(([verb,pattern]) => verb === method && pattern.test(path));
+const communication=(method,path,staff)=> {
+ const base=staff?'company-messages|support-messages':'support-messages';
+ const root='^/api/(?:'+base+')';
+ return (method==='GET'&&new RegExp(root+'(?:/contacts|/unread-count|/'+objectId+'/(?:thread|media)|/voice/audio/[A-Za-z0-9_-]+[.][a-z0-9]+)?/?$').test(path)) ||
+ (method==='POST'&&new RegExp(root+'(?:/voice|/media)?/?$').test(path))||
+ (method==='PUT'&&new RegExp(root+'/'+objectId+'/read/?$').test(path));
+};
+const staffAllows=(method,path)=>communication(method,path,true)||(method==='GET'&&path==='/api/auth/profile')||(method==='POST'&&/^\/api\/auth\/mobile\/(logout|refresh)$/.test(path));
 export function enforceMobileSurface(req, res, next) {
-  if (req.auth?.mobile && !mobileSurfaceAllows(req.method, req.originalUrl.split("?")[0])) {
+  if (req.auth?.mobile && !(req.auth.mobileScope==="communication"?staffAllows(req.method,req.originalUrl.split("?")[0]):mobileSurfaceAllows(req.method, req.originalUrl.split("?")[0])||communication(req.method,req.originalUrl.split("?")[0],false))) {
     return res.status(403).json({ message: "This endpoint is unavailable in the consumer mobile app", code: "MOBILE_SCOPE_DENIED" });
   }
   return next();

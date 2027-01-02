@@ -1,3 +1,5 @@
+import CompanyMessagingModule from "../components/CompanyMessagingModule";
+import {useAuth} from "../context/AuthContext";
 import { lazy, Suspense } from "react";
 import { Routes, Route } from "react-router-dom";
 import Home from "../pages/Home.jsx";
@@ -28,6 +30,7 @@ const RouteLoadingFallback = () => (
   </div>
 );
 
+function SupportPage(){const {user}=useAuth();return <CompanyMessagingModule currentUser={user} support/>;}
 const AppRoutes = () => (
   <Suspense fallback={<RouteLoadingFallback />}>
     <Routes>
@@ -59,6 +62,7 @@ const AppRoutes = () => (
           <ReportIssue />
         </ProtectedRoute>
       } />
+      <Route path="/provider-support" element={<ProtectedRoute allowedRoles={["user","super-admin","company-super-admin"]}><SupportPage/></ProtectedRoute>}/>
       <Route path="/dashboard" element={
         <ProtectedRoute allowedRoles={["user", "admin", "super-admin", "company-super-admin", "regional-admin"]}>
           <Dashboard />

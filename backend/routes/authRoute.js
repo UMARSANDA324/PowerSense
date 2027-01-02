@@ -24,6 +24,7 @@ router.post("/account-deletion/status", deletionStatusLimit, deletionStatus);
 router.post("/register", loginLimit, registerUser);
 router.post("/login", loginLimit, loginUser);
 router.post("/mobile/login", loginLimit, loginMobile);
+router.post("/mobile/staff-login", loginLimit, loginMobile);
 router.post("/mobile/register", loginLimit, registerMobile);
 router.post("/mobile/refresh", loginLimit, refreshMobile);
 router.post("/mobile/logout", protect, logoutMobile);

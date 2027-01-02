@@ -233,6 +233,7 @@ app.use("/api/platform-operations", platformOperationsRoutes);
 app.use("/api/platform-security", platformSecurityRoutes);
 app.use("/api/enterprise-intelligence", enterpriseIntelligenceRoutes);
 app.use("/api/company-messages", companyMessageRoutes);
+app.use("/api/support-messages", companyMessageRoutes);
 app.use("/api/feature-flags", featureFlagRoutes);
 app.use("/api/referral", referralRoutes);
 
